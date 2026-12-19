@@ -4,15 +4,16 @@
 
     a2patch.py [--fixes] [--sound] [--arrows] [--video] [--freeze] [--disk] [--squad] [--investments]
                [--money] [--events] [--crashes] [--referee] [--competence] [--grades] [--grade-chart]
-               [--appearances] [--fish] [--manager] [--lawn] [--interviews] [--negotiation] [--goals]
-               [--speeches] [--coaches] [--disc-check] [--v101] <path to anstoss2.exe or run.exe>
+               [--appearances] [--fish] [--manager] [--lawn] [--headings] [--interviews] [--negotiation]
+               [--goals] [--speeches] [--coaches] [--slide] [--disc-check] [--v101]
+               <path to anstoss2.exe or run.exe>
 
 --fixes  all bug fixes: --sound --arrows --video --freeze --disk --squad --investments --money --events
-         --crashes --referee --competence --grades --grade-chart --appearances --fish --manager --lawn (the
-         installer applies them to every release, together with --interviews; A2G-Patch counts --fish and
-         --manager as balancing).
+         --crashes --referee --competence --grades --grade-chart --appearances --fish --manager --lawn
+         --headings (the installer applies them to every release, together with --interviews; A2G-Patch
+         counts --fish and --manager as balancing).
          --negotiation, --goals, --speeches and --coaches change how the game plays (balancing); the
-         installer asks for each on a page of its own.
+         installer asks for each on a page of its own, and then for --slide, which changes how it looks.
 
 --sound  "Ton über das Standard-Audiogerät von Windows" (bug fix): the game enumerates the sound
          devices and keeps the one with the most 3D hardware buffers. Every device reports 0, and on
@@ -133,6 +134,15 @@
          stands on the button's second line. The other users of "%s\t%s" split their text into columns
          at the tab and keep it.
 
+--headings  "Senkrechte Überschriften neben den Tabellen in jeder Farbtiefe" (bug fix of A2G-Linux, in
+         A2G-Patch as TableHeadings): the game writes the heading beside a table ("Bundesliga") horizontally into a
+         bitmap and turns it by a quarter with two functions (0x5eb270 and 0x5eb3b0 in anstoss2.exe of the
+         CD), which move the pixels as 16-bit words and give up unless both bitmaps have 15 or 16 bits
+         per pixel. That holds on Windows 98 in 16-bit colour; on current Windows and under Wine the
+         bitmaps have 32 bits per pixel, and a black bar stands in place of the heading. The patch
+         rewrites both functions in their own bytes (src/a2rotate.S, assembled by src/a2v101build.py into
+         src/a2rotate.json) for any depth of whole bytes per pixel, the same result at 16 bits.
+
 --interviews  "Antworten in Interviews wirken sich aus" (A2G-Patch counts it as balancing, the installer
          applies it every time): the answers' effect pairs are written to the engine's copy of the
          interview context but applied from the context itself, and codes 10 (morale) and 12 (fine) don't
@@ -170,6 +180,26 @@
          trainers) in their own bytes: without an entry, competence 3 + four times random(3). The random
          function is taken from the call behind the age check, the tables from the original code.
 
+--slide  "Tabellen und Ergebnisse rutschen zeilenweise herein wie in der Verlängerung" (an option of
+         A2G-Linux, in A2G-Patch as TableSlide): "ANSTOSS 2: Verlängerung!" (verl.exe of the 1999 CD) brings tables
+         and results in with an animation: the header rises from its bottom edge, the rows glide in from
+         the right one after another, 50 ms apart. Anstoss 2 Gold still has everything for it (the table's
+         fields, the thread that posts a frame every 10 ms and its handler, the speeds), but its frame is a
+         "ret 4" and the table's setup draws the table at once. The patch brings back verl.exe's frame and
+         its start, written anew in src/a2slide.S (assembled by src/a2v101build.py into src/a2slide.json):
+         the code goes into a function nothing refers to (1104 bytes, not one of --manager's), the
+         frame's "ret 4" jumps there, and the setup's call of the drawing jumps to the start:
+
+             mov ecx,esi / call (draw at once)  ->  jmp start / nop x2
+
+         The thread, which never ran before, has the race of --arrows: it posts a frame while none is
+         pending and counts it pending only after posting. If the window thread handles the frame
+         first, the count stays 1 and no frame comes anymore, the table stops halfway in. The patch
+         counts the frame pending before posting, back if posting fails:
+
+             mov eax,[msg] / push 0,0,eax,[esi+1C] / call edi / test eax,eax / je / inc [esi+208]
+             ->  mov eax,[msg] / lock inc [esi+208] / (the post) / test eax,eax / jne / lock dec [esi+208]
+
 --disc-check  run.exe (GOG, 2007 CD) only, bug fix: run.exe is the game of the 2007 CD release, whose
          copy protection checks the CD in 11 places of the game (team names become "Raubkopie",
          players drop to strength 1, ...). Each check calls one signature routine and subtracts
@@ -200,12 +230,12 @@ Integrity of run.exe (GOG, 2007 CD, automatic): the 2007 release checks its own 
          the file checks once it is unpacked or patched. Whenever run.exe is written,
          a2patch.py therefore stores the correct values, so the checks pass as with the untouched original.
 
-All patches but --lawn, --disc-check and --v101 are ports from A2G-Patch by transfairs
-(GPLv3, https://github.com/transfairs/A2G-Patcher, Patches.cs and GameInstall.cs), with the same
-patterns and bytes. Like A2G-Patch, it writes the backup anstoss2.exe.vor-a2g-patch (run.exe.vor-a2g-patch)
-first, so A2G-Patch recognizes the result and can take the
-patches back. Each place must occur exactly once and hold either the original or the patched bytes;
-otherwise nothing is written.
+All patches but --lawn, --disc-check and --v101 are also in A2G-Patch by transfairs (GPLv3,
+https://github.com/transfairs/A2G-Patcher, Patches.cs and GameInstall.cs), with the same patterns and
+bytes: ported from there, but for --headings and --slide, which went from here to A2G-Patch. Like
+A2G-Patch, it writes the backup anstoss2.exe.vor-a2g-patch (run.exe.vor-a2g-patch) first, so A2G-Patch
+recognizes the result and can take the patches back. Each place must occur exactly once and hold either
+the original or the patched bytes; otherwise nothing is written.
 """
 
 import argparse
@@ -1449,6 +1479,111 @@ def lawn_sites(image):
     return sites
 
 
+# --- Vertical headings at every colour depth (bug fix of A2G-Linux) --------------------------------------
+# The two functions that turn a heading's bitmap by a quarter (0x5eb270 and 0x5eb3b0 in anstoss2.exe of the CD,
+# 0x280 bytes together) only take 16-bit bitmaps; patched, they hold the code of src/a2rotate.S (assembled
+# into src/a2rotate.json), which takes any depth, filled up with int3. The functions are the same bytes in all
+# three builds but for the addresses of GetObjectA, GetBitmapBits and SetBitmapBits (import address table
+# entries) and of operator new and delete.
+HEADINGS_PREBUILT = os.path.join(HERE, "a2rotate.json")
+# fmt: off
+HEADINGS_ORIGINAL = wild(
+    "83ec3c8d44240c5355568b35........578b7c2450506a188b4f0451ffd68b4424548d542434526a188b480451ffd6668b44242e"
+    "663d0f000f82f5000000663d10000f87eb000000663b4424460f85e00000008b4424248b7424280faff08b5c24208bd6d1ead1e2"
+    "5289442414e8........8be883c40485ed896c24140f84a30000008b4704555650ff15........3bc60f858f0000008b4424400f"
+    "af44243c89442418d1e8d1e050e8........8bf883c40485ff74668b4c241033f633c085c9894424507e398b54242003f283fb01"
+    "7c218d4c75fe8bd3668b2983e90266892c478b6c243803c54a75ed8b6c24148b4424508b4c2410403bc1894424507cc78b542454"
+    "8b4c241857518b420450ff15........57e8........83c40455e8........83c404b8010000005f5e5d5b83c43cc35f5e5d33c0"
+    "5b83c43cc39090908b4c240483ec3c8d44240c8b51045355568b35........57506a1852ffd68b4c24548d442434506a188b5104"
+    "52ffd6668b44242e663d0f000f82f5000000663d10000f87eb000000663b4424460f85e00000008b4424248b7424280faff08b5c"
+    "24208bfed1ef894424108d043f50e8........8be883c40485ed896c24140f84a20000008b4c245055568b510452ff15........"
+    "3bc60f858a0000008b4424400faf44243c89442418d1e8d1e050e8........8bf083c40485f674618b4c241033c085c989442450"
+    "7e362b7c242085db7e218d4c7d008bd3668b2983c10266892c468b6c243803c54a75ed8b6c24148b4424508b4c2410403bc18944"
+    "24507cca8b4c24548b44241856508b510452ff15........56e8........83c40455e8........83c404b8010000005f5e5d5b83"
+    "c43cc35f5e5d33c05b83c43cc3909090"
+)
+# fmt: on
+HEADINGS_SIZE = len(HEADINGS_ORIGINAL)
+HEADINGS_IMPORTS = {  # table entry: where the original uses the import address table entry
+    "get_object": (0xC, 0x153),
+    "get_bitmap_bits": (0x8B, 0x1D0),
+    "set_bitmap_bits": (0x110, 0x250),
+}
+HEADINGS_CALLS = {"new": (0x6D, 0xA9, 0x1AE, 0x1EE), "delete": (0x115, 0x11E, 0x255, 0x25E)}  # the original's calls
+HEADINGS_TABLE = ("get_object", "get_bitmap_bits", "set_bitmap_bits", "new", "delete")  # the table's order
+
+
+def load_headings():
+    """The prebuilt dict of src/a2rotate.json."""
+    with open(HEADINGS_PREBUILT) as f:
+        return json.load(f)
+
+
+def headings_original(va, addresses):
+    """The original functions at va with addresses ({table entry: address})."""
+    code = bytearray(b if b is not None else 0 for b in HEADINGS_ORIGINAL)
+    for name, places in HEADINGS_IMPORTS.items():
+        for place in places:
+            struct.pack_into("<I", code, place, addresses[name])
+    for name, places in HEADINGS_CALLS.items():
+        for place in places:
+            struct.pack_into("<i", code, place + 1, addresses[name] - (va + place + 5))
+    return bytes(code)
+
+
+def headings_patched(prebuilt, va, addresses):
+    """The code moved to va, its table filled with addresses, filled up with int3 to the functions' size."""
+    code, symbols = relocate(prebuilt, va)
+    code = bytearray(code)
+    for name in HEADINGS_TABLE:
+        struct.pack_into("<I", code, symbols[name] - va, addresses[name])
+    return bytes(code) + bytes([SLIDE_FILL]) * (HEADINGS_SIZE - len(code))
+
+
+def headings_pattern(prebuilt):
+    """The patched functions with every address (in the code and its table) as a wildcard."""
+    code = headings_patched(prebuilt, prebuilt["base"], dict.fromkeys(HEADINGS_TABLE, 0))
+    pattern = list(code)
+    table = prebuilt["symbols"]["table"]
+    for at in [*prebuilt["absolute"], *range(table, table + 4 * len(HEADINGS_TABLE), 4)]:
+        pattern[at : at + 4] = [None] * 4
+    return pattern
+
+
+def headings_sites(image):
+    """[(offset, original, patched, is_patched)] of the two functions, or None if the exe doesn't match."""
+    if image[:2] != b"MZ":
+        return None
+    prebuilt = load_headings()
+    original, patched = find_all(image, HEADINGS_ORIGINAL), find_all(image, headings_pattern(prebuilt))
+    if len(original) + len(patched) != 1:
+        return None
+    pe = Pe(image)
+    is_patched = bool(patched)
+    at = patched[0] if is_patched else original[0]
+    va = pe.va_at(at)
+    if va is None:
+        return None
+    if is_patched:
+        table = at + prebuilt["symbols"]["table"]
+        addresses = dict(zip(HEADINGS_TABLE, struct.unpack_from("<5I", image, table)))
+    else:
+        addresses = {
+            name: struct.unpack_from("<I", image, at + places[0])[0] for name, places in HEADINGS_IMPORTS.items()
+        }
+        addresses.update(
+            {name: pe.va_at(call_target(image, at + places[0])) for name, places in HEADINGS_CALLS.items()}
+        )
+    calls = [addresses[name] for name in HEADINGS_CALLS]
+    if None in calls or None in map(pe.file_offset, calls):  # operator new and delete in the exe
+        return None
+    old, new = headings_original(va, addresses), headings_patched(prebuilt, va, addresses)
+    # the original's other uses of the imports and its other calls agree, the patched code's addresses too
+    if image[at : at + HEADINGS_SIZE] != (new if is_patched else old):
+        return None
+    return [(at, old, new, is_patched)]
+
+
 # --- Headers of a PE file, for the patches that add code -----------------------------------------
 EXECUTE = 0x20000000  # IMAGE_SCN_MEM_EXECUTE
 WRITABLE_CODE = 0xE0000020  # code, execute, read, write
@@ -1728,6 +1863,166 @@ def apply_interviews(image):
     return image
 
 
+# --- Tables slide in row by row, as in "ANSTOSS 2: Verlängerung!" (an option of A2G-Linux) ----------------
+# The table window's frame is a "ret 4" in all three builds and its setup draws the table at once; the code
+# of src/a2slide.S (assembled into src/a2slide.json) brings back verl.exe's frame and start. It goes into a
+# function nothing refers to (0x60d000 in anstoss2.exe of the CD, 0x611b90 in run.exe; not one of the three
+# --manager uses), filled up with int3; the table at its end gets the build's addresses. The addresses of
+# the CD's anstoss2.exe in the comments.
+SLIDE_PREBUILT = os.path.join(HERE, "a2slide.json")
+# fmt: off
+SLIDE_PAINT = wild(  # 0x5e9240: the paint function's start, up to its first call (CDC::SelectGdiObject)
+    "83ec205355568bf1578d867c02000085c074038b4004508b869002000050e8........"
+)
+SLIDE_ROWS = wild(  # 0x5e94b2: in the paint function, a row's colour strip and cells
+    "81f9000000ff74178b038b53fc518b4b082bc8516a1450528bcde8........8b86200200008d0c078b948ed00f000085d27414"
+    "508b848e400e00005055578bcee8........eb268b8e3c0e00005085c974128b8e380e00005155578bcee8........eb0955"
+    "578bcee8........"
+)
+# 0x5e9570: the thread that posts the frames, its message's handler (0x5e95e0). The thread posts a frame
+# while none is pending (+208 <= 0) and counts it pending only after posting; if the window thread handles
+# the frame first, the handler's count down to 0 comes before the thread's count up to 1, and the thread
+# never posts again: the table stops halfway in. As with --arrows, the patch counts the frame pending before
+# posting (and back if posting fails), in the same 33 bytes.
+SLIDE_THREAD_HEAD = "568b742408c74648010000008b464c85c07546578b3d........538b1d........6a0affd38b860802000085c07f21"
+SLIDE_POST_ORIGINAL = (  # mov eax,[msg] / push 0,0,eax,[esi+1C] / call edi / test / je / inc [esi+208] by hand
+    "a1........6a006a00508b461c50ffd785c0740d8b8e0802000041898e08020000"
+)
+SLIDE_POST_PATCHED = (  # mov eax,[msg] / lock inc [esi+208] / push 0,0,eax,[esi+1C] / call edi / test / jne
+    "a1........f0ff86080200006a006a0050ff761cffd785c07507f0ff8e08020000"  # / lock dec [esi+208]
+)
+SLIDE_THREAD_TAIL = (
+    "8b464c85c074ca5b5fc746480000000033c05ec3909090909090909090909090"
+    "83ec14568bf18b461c85c0742d8b464085c074268b481c85c9741f568d4c2408e8........8d4424048bce50e8........"
+)
+SLIDE_THREAD = wild(SLIDE_THREAD_HEAD + SLIDE_POST_ORIGINAL + SLIDE_THREAD_TAIL)
+SLIDE_THREAD_PATCHED = wild(SLIDE_THREAD_HEAD + SLIDE_POST_PATCHED + SLIDE_THREAD_TAIL)
+SLIDE_POST_AT = len(SLIDE_THREAD_HEAD) // 2
+SLIDE_POST_SIZE = len(SLIDE_POST_ORIGINAL) // 2
+# 0x5e9ab0: the function that ends the thread, then the frame (0x5e9af0): "ret 4", patched a jump to the code
+SLIDE_END_THREAD = (
+    "568bf18b463c85c0742fc7464c01000000c74644000000008b40286aff50ff15........8b4e3c85c974078b116a01ff52"
+    "04c7463c000000005ec39090909090"
+)
+SLIDE_FRAME_ORIGINAL = wild(SLIDE_END_THREAD + "c204009090")
+SLIDE_FRAME_PATCHED = wild(SLIDE_END_THREAD + "e9........")
+# 0x5e9a70: the setup's end, mov ecx,esi / call (draw at once) -> jmp start / nop x2, and what follows
+SLIDE_SETUP_REST = "c7464c000000008d4c2440c7464401000000"
+SLIDE_SETUP_ORIGINAL = wild("8bcee8........" + SLIDE_SETUP_REST)
+SLIDE_SETUP_PATCHED = wild("e9........9090" + SLIDE_SETUP_REST)
+SLIDE_UNUSED_HEAD = wild("83ec645355568bf15783be2407000001750d83c8ff5f5e5d5b83c464c214008d")  # 0x60d000
+SLIDE_UNUSED_TAIL = wild("83c464c214009090909090909090909083ec40568bf18b86")  # its end and the next function
+SLIDE_FTOL = wild("558bec83c4f49bd97dfe9b668b45fe80cc0c668945fcd96dfcdf7df4d96dfe8b45f48b55f8c9c3")  # 0x6566b0
+SLIDE_BEGIN_THREAD = wild("b8........e8........51566a68e8........598bc8894df0")  # 0x66dcd2: AfxBeginThread
+# fmt: on
+SLIDE_PAINT_SELECT_CALL = 0x1E
+SLIDE_ROWS_CALLS = {"fill_solid_rect": 0x1A, "draw_cells": 0x40, "draw_row": 0x68}
+SLIDE_THREAD_FRAME_CALL = 0x9C
+SLIDE_FRAME_AT = 0x40
+SLIDE_UNUSED_SIZE = 0x450
+SLIDE_IMPORTS = {"time_get_time": "timeGetTime", "copy_rect": "CopyRect", "bit_blt": "BitBlt", "sleep": "Sleep"}
+SLIDE_FILL = 0xCC
+LOCK = 0xF0  # the lock prefix of the patched post's inc
+
+
+def load_slide():
+    """The prebuilt dict of src/a2slide.json."""
+    with open(SLIDE_PREBUILT) as f:
+        return json.load(f)
+
+
+def slide_code(prebuilt, at, addresses):
+    """The code moved to at and its table filled with addresses ({table entry: address}), filled up with
+    int3 to the unused function's size."""
+    code, symbols = relocate(prebuilt, at)
+    code = bytearray(code)
+    for name, address in addresses.items():
+        struct.pack_into("<I", code, symbols[name] - at, address)
+    return bytes(code) + bytes([SLIDE_FILL]) * (SLIDE_UNUSED_SIZE - len(code))
+
+
+def slide_locate(image):
+    """dict with the frame's and the setup's jumps, the unused function, the patched code and whether it is
+    there, or None (unknown exe)."""
+
+    def once(*patterns):
+        found = [at for pattern in patterns for at in find_all(image, pattern)]
+        return found[0] if len(found) == 1 else None
+
+    paint, rows, thread = once(SLIDE_PAINT), once(SLIDE_ROWS), once(SLIDE_THREAD, SLIDE_THREAD_PATCHED)
+    frame, setup = once(SLIDE_FRAME_ORIGINAL, SLIDE_FRAME_PATCHED), once(SLIDE_SETUP_ORIGINAL, SLIDE_SETUP_PATCHED)
+    ftol, begin = once(SLIDE_FTOL), once(SLIDE_BEGIN_THREAD)
+    if None in (paint, rows, thread, frame, setup, ftol, begin) or image[:2] != b"MZ":
+        return None
+    pe = Pe(image)
+    imports = pe_imports(image, pe)
+    end_thread, frame = frame, frame + SLIDE_FRAME_AT
+    is_patched = image[frame] == JMP_REL32
+    post = thread + SLIDE_POST_AT
+    if (
+        call_target(image, thread + SLIDE_THREAD_FRAME_CALL) != frame
+        or is_patched != (image[setup] == JMP_REL32)
+        or is_patched != (image[post + 5] == LOCK)
+    ):
+        return None
+    if is_patched:
+        unused = call_target(image, frame)
+    else:
+        unused = once(SLIDE_UNUSED_HEAD)
+        tail = None if unused is None else find_all(image[unused : unused + SLIDE_UNUSED_SIZE + 8], SLIDE_UNUSED_TAIL)
+        # the setup's call draws the table at once, with the function right behind the frame's "ret 4"
+        if tail != [SLIDE_UNUSED_SIZE - 0x10] or call_target(image, setup + 2) != frame + 0x10:
+            return None
+    va = pe.va_at
+    addresses = {
+        "select_object": va(call_target(image, paint + SLIDE_PAINT_SELECT_CALL)),
+        "paint": va(paint),
+        "ftol": va(ftol),
+        "end_thread": va(end_thread),
+        "begin_thread": va(begin),
+        "thread": va(thread),
+        "back": va(setup + 7),
+    }
+    addresses.update({name: va(call_target(image, rows + at)) for name, at in SLIDE_ROWS_CALLS.items()})
+    addresses.update({name: imports.get(function) for name, function in SLIDE_IMPORTS.items()})
+    if None in [*addresses.values(), va(frame), va(unused)]:
+        return None
+    prebuilt = load_slide()
+    code = slide_code(prebuilt, va(unused), addresses)
+    if is_patched and image[unused : unused + len(code)] != code:
+        return None
+    symbols = prebuilt["symbols"]
+    message = image[post + 1 : post + 5]
+    return {
+        "frame": frame,
+        "setup": setup,
+        "post": post,
+        "post_code": bytes.fromhex(SLIDE_POST_PATCHED.replace("........", message.hex())),
+        "unused": unused,
+        "code": code,
+        "frame_jump": va(unused) + symbols["frame"] - (va(frame) + 5),
+        "setup_jump": va(unused) + symbols["start"] - (va(setup) + 5),
+        "is_patched": is_patched,
+    }
+
+
+def slide_state(image):
+    """ "patched", "original" or None (unknown exe)."""
+    p = slide_locate(image)
+    return None if p is None else ("patched" if p["is_patched"] else "original")
+
+
+def apply_slide(image):
+    """image with the code in the unused function, the frame and the setup's end jumping there and the thread
+    counting a frame pending before posting it."""
+    p = slide_locate(bytes(image))
+    image[p["unused"] : p["unused"] + len(p["code"])] = p["code"]
+    image[p["frame"] : p["frame"] + 5] = bytes([JMP_REL32]) + struct.pack("<i", p["frame_jump"])
+    image[p["setup"] : p["setup"] + 7] = bytes([JMP_REL32]) + struct.pack("<i", p["setup_jump"]) + bytes([NOP] * 2)
+    image[p["post"] : p["post"] + SLIDE_POST_SIZE] = p["post_code"]
+    return image
+
+
 # --- CD checks of the 2007 release (GOG, 2007 CD) -------------------------------------
 DISC_CHECKS = 11
 ADD_ESP_4 = bytes([0x83, 0xC4, 0x04])
@@ -1910,11 +2205,13 @@ PATCHES = {
     "fish": ("fish poisoning keeps a player out for three weeks", fish_sites),
     "manager": ("all events around the manager's private life", manager_sites),
     "lawn": ("lawn care button without a bar under Wine", lawn_sites),
+    "headings": ("vertical headings beside the tables at every colour depth", headings_sites),
     "disc_check": ("CD checks of the 2007 release pass", disc_check_sites),
 }
 # Patches that add code to the file, in the order they are applied (1.01's section stays last where possible).
 FILE_PATCHES = {
     "interviews": ("interview answers take effect", interview_state, apply_interviews),
+    "slide": ("tables and results slide in row by row", slide_state, apply_slide),
     "v101": ("program changes of 1.01", v101_state, apply_v101),
 }
 # the bug fixes, applied on every install
@@ -1937,11 +2234,14 @@ FIXES = (
     "fish",
     "manager",
     "lawn",
+    "headings",
 )
 # balancing patches the installer applies on every install as well, behind --fixes
 ALWAYS = ("interviews",)
 # the balancing patches, in the order the installer asks for them (A2G-Patch's order)
 BALANCING = ("negotiation", "goals", "speeches", "coaches")
+# the installer asks for these after the balancing patches, one page each (A2G-Patch's group "Optik")
+LOOKS = ("slide",)
 
 
 def main():
@@ -1967,12 +2267,14 @@ def main():
     ap.add_argument("--fish", action="store_true", help="fish poisoning keeps a player out 3 weeks")
     ap.add_argument("--manager", action="store_true", help="all events around the manager")
     ap.add_argument("--lawn", action="store_true", help="lawn care button without a bar under Wine")
+    ap.add_argument("--headings", action="store_true", help="vertical headings beside the tables at every colour depth")
     ap.add_argument("--fixes", action="store_true", help="all bug fixes: " + " ".join("--" + k for k in FIXES))
     ap.add_argument("--interviews", action="store_true", help="interview answers take effect (always applied)")
     ap.add_argument("--negotiation", action="store_true", help="balancing: negotiation lock wears off monthly")
     ap.add_argument("--goals", action="store_true", help="balancing: lift the goal limits")
     ap.add_argument("--speeches", action="store_true", help="balancing: unfitting speeches weaken the team")
     ap.add_argument("--coaches", action="store_true", help="balancing: better newcomers in the trainer pool")
+    ap.add_argument("--slide", action="store_true", help="tables and results slide in row by row, as in verl.exe")
     ap.add_argument("--disc-check", action="store_true", help="run.exe of 2007 (GOG, CD): let the CD checks pass")
     ap.add_argument("--v101", action="store_true", help="run.exe of 2007 (GOG, CD): program changes of patch 1.01")
     ap.add_argument("exe")

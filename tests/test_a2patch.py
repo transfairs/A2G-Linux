@@ -185,6 +185,82 @@ def test_main_lawn(tmp_path, monkeypatch, capsys):
     assert "lawn care button without a bar under Wine: patched" in capsys.readouterr().out
 
 
+# --- vertical headings: the two functions that turn a bitmap, rewritten for any colour depth -------------
+
+HEADINGS_IAT = {"get_object": 0x677070, "get_bitmap_bits": 0x6770B0, "set_bitmap_bits": 0x6770FC}
+
+
+def headings_addresses(va):
+    """The addresses of a headings block at va: imports anywhere, new and delete inside the block."""
+    return {**HEADINGS_IAT, "new": va + 0x10, "delete": va + 0x20}
+
+
+def headings_block(va, patched=False):
+    addresses = headings_addresses(va)
+    if patched:
+        return p.headings_patched(p.load_headings(), va, addresses)
+    return p.headings_original(va, addresses)
+
+
+def headings_image(patched=False):
+    """(PE file, file offset of the functions)."""
+    return pe_file(filler(8) + headings_block(0x401008, patched) + filler(8)), DATA_RAW + 8
+
+
+def test_headings_original_is_the_pattern():
+    original = headings_block(0x5EB270)
+    assert len(original) == p.HEADINGS_SIZE == 0x280
+    assert p.find_all(original, p.HEADINGS_ORIGINAL) == [0]
+    assert p.call_target(original, 0x6D) + 0x5EB270 == 0x5EB280  # operator new
+
+
+def test_headings_code_fits():
+    prebuilt = p.load_headings()
+    code = p.headings_patched(prebuilt, 0x5EB270, headings_addresses(0x5EB270))
+    assert len(code) == p.HEADINGS_SIZE
+    assert prebuilt["symbols"]["left"] == 0 and prebuilt["symbols"]["right"] == 0x140  # where the game calls them
+    assert len(p.relocate(prebuilt, 0)[0]) == prebuilt["symbols"]["end"] <= p.HEADINGS_SIZE
+
+
+@pytest.mark.parametrize("patched", [False, True])
+def test_headings_sites(patched):
+    image, at = headings_image(patched)
+    sites = p.headings_sites(image)
+    assert sites == [(at, headings_block(0x401008), headings_block(0x401008, True), patched)]
+    assert apply_sites(image, sites) == headings_image(True)[0]
+
+
+def test_headings_sites_need_a_known_exe():
+    image, at = headings_image()
+    patched, _ = headings_image(True)
+
+    def changed(base, offset, data):
+        return base[:offset] + data + base[offset + len(data) :]
+
+    assert p.headings_sites(image[2:]) is None  # no PE file
+    assert p.headings_sites(changed(image, at, b"\x90")) is None  # neither original nor patched
+    twice = pe_file(filler(8) + headings_block(0x401008) + headings_block(0x401288) + filler(8))
+    assert p.headings_sites(twice) is None
+    assert p.headings_sites(changed(image, at + 0x153, b"\x74")) is None  # GetObjectA's second use elsewhere
+    assert p.headings_sites(changed(image, at + 0x6E, b"\x00\x00\x10")) is None  # operator new outside
+    table = at + p.load_headings()["symbols"]["table"]
+    assert p.headings_sites(changed(patched, table + 12, b"\x00\x00\x00\x10")) is None  # new outside
+    absolute = at + p.load_headings()["absolute"][0]
+    assert p.headings_sites(changed(patched, absolute, b"\x00")) is None  # a table elsewhere
+    header = bytearray(pe_file(filler(8)))
+    original = headings_block(0x401008)
+    header[0x200 : 0x200 + len(original)] = original  # in the headers: no address
+    assert p.headings_sites(bytes(header)) is None
+
+
+def test_main_headings(tmp_path, monkeypatch, capsys):
+    exe = tmp_path / "anstoss2.exe"
+    exe.write_bytes(headings_image()[0])
+    run_main(monkeypatch, "--headings", exe)
+    assert exe.read_bytes() == headings_image(True)[0]
+    assert "vertical headings beside the tables at every colour depth: patched" in capsys.readouterr().out
+
+
 # --- find_all / after ------------------------------------------------------------------------
 
 
@@ -621,7 +697,8 @@ def fixes_image(patched=False):
 def fixes_prefix(patched):
     """What fixes_image holds in front of the manager events (as long patched as not)."""
     data = LAWN_STRINGS + filler(8).join(fixes_parts(patched) + lawn_places(patched, patched)) + filler(8)
-    return data + grade_chart_block(patched) + filler(8)
+    data += grade_chart_block(patched) + filler(8)
+    return data + headings_block(0x401000 + len(data), patched) + filler(8)
 
 
 def fixes_code():
@@ -1419,3 +1496,124 @@ def test_load_manager_code():
     code = p.load_manager_code()
     assert list(code["builds"]) == ["1999", "gog", "2007"]
     assert code["cases"] == [13, 21, 25, 34, 35, 39]
+
+
+# --- tables slide in: verl.exe's frame and start in a function nothing refers to ----------------------------
+
+SLIDE_IMPORT_NAMES = (b"timeGetTime", b"CopyRect", b"BitBlt", b"Sleep")
+
+
+def slide_image(imports=True):
+    """(PE file, {block: file offset}) with the places of --slide: the paint function's start and its rows, the
+    thread and its handler, the end of the thread with the frame behind, the setup's end, _ftol, AfxBeginThread,
+    the unused function and an import directory with the four functions the code calls."""
+    data = bytearray()
+    at = {}
+
+    def put(name, block):
+        at[name] = len(data)
+        data.extend(block)
+        data.extend(filler(8))
+
+    def call(block, offset, target):
+        struct.pack_into("<i", data, at[block] + offset + 1, target - (at[block] + offset + 5))
+
+    for name, pattern in (("paint", p.SLIDE_PAINT), ("rows", p.SLIDE_ROWS), ("thread", p.SLIDE_THREAD),
+                          ("end_thread", p.SLIDE_FRAME_ORIGINAL), ("setup", p.SLIDE_SETUP_ORIGINAL),
+                          ("ftol", p.SLIDE_FTOL), ("begin", p.SLIDE_BEGIN_THREAD)):  # fmt: skip
+        put(name, concrete(pattern))
+    data.extend(filler(0x10))  # the "draw at once" function behind the frame
+    frame = at["end_thread"] + p.SLIDE_FRAME_AT
+    put("unused", concrete(p.SLIDE_UNUSED_HEAD) + filler(p.SLIDE_UNUSED_SIZE - 0x10 - len(p.SLIDE_UNUSED_HEAD)))
+    data[-8:] = concrete(p.SLIDE_UNUSED_TAIL)[:8]
+    data.extend(concrete(p.SLIDE_UNUSED_TAIL)[8:])
+    call("paint", p.SLIDE_PAINT_SELECT_CALL, at["begin"])
+    for offset in (*p.SLIDE_ROWS_CALLS.values(), 0x5D):
+        call("rows", offset, at["paint"])
+    call("thread", p.SLIDE_THREAD_FRAME_CALL, frame)
+    call("setup", 2, frame + 0x10)
+    va = lambda offset: 0x401000 + offset  # noqa: E731
+    names = []
+    for name in SLIDE_IMPORT_NAMES:
+        put(name.decode(), b"\0\0" + name + b"\0")
+        names.append(va(at[name.decode()]) - 0x400000)
+    put("lookup", struct.pack(f"<{len(names) + 1}I", *names, 0))
+    put("iat", bytes(4 * (len(names) + 1)))
+    first = at["timeGetTime"]
+    put(
+        "imports",
+        struct.pack("<IIIII", va(at["lookup"]) - 0x400000, 0, 0, va(first) - 0x400000, va(at["iat"]) - 0x400000),
+    )
+    data.extend(bytes(20))
+    image = pe_file(bytes(data), va(at["imports"]) - 0x400000 if imports else 0)
+    return image, {name: DATA_RAW + offset for name, offset in at.items()}
+
+
+def test_slide_apply():
+    image, at = slide_image()
+    assert p.slide_state(image) == "original"
+    patched = bytes(p.apply_slide(bytearray(image)))
+    assert p.slide_state(patched) == "patched"
+    frame, unused = at["end_thread"] + p.SLIDE_FRAME_AT, at["unused"]
+    symbols = p.load_slide()["symbols"]
+    assert p.call_target(patched, frame) == unused + symbols["frame"]
+    assert p.call_target(patched, at["setup"]) == unused + symbols["start"]
+    assert patched[at["setup"] + 5 : at["setup"] + 7] == bytes([p.NOP] * 2)
+    assert patched[unused + p.SLIDE_UNUSED_SIZE - 1] == p.SLIDE_FILL
+    assert patched[unused + p.SLIDE_UNUSED_SIZE :] == image[unused + p.SLIDE_UNUSED_SIZE :]  # behind it: the same
+    va = lambda offset: 0x400000 + 0x1000 + offset - DATA_RAW  # noqa: E731
+    table = struct.unpack_from("<14I", patched, unused + symbols["table"])
+    iat = va(at["iat"])
+    assert table == (iat, iat + 4, iat + 8, iat + 12, va(at["begin"]), *[va(at["paint"])] * 4, va(at["ftol"]),
+                     va(at["end_thread"]), va(at["begin"]), va(at["thread"]), va(at["setup"] + 7))  # fmt: skip
+    post = at["thread"] + p.SLIDE_POST_AT
+    message = image[post + 1 : post + 5]  # the registered message's variable, kept
+    assert patched[post : post + p.SLIDE_POST_SIZE] == bytes.fromhex(
+        p.SLIDE_POST_PATCHED.replace("........", message.hex())
+    )
+    assert p.find_all(patched, p.SLIDE_THREAD_PATCHED) == [at["thread"]]
+    assert bytes(p.apply_slide(bytearray(patched))) == patched
+
+
+def test_slide_unknown():
+    image, at = slide_image()
+    frame = at["end_thread"] + p.SLIDE_FRAME_AT
+
+    def changed(offset, new):
+        out = bytearray(image)
+        out[offset : offset + len(new)] = new
+        return bytes(out)
+
+    def call(offset, target):
+        return b"\xe8" + struct.pack("<i", target - (offset + 5))
+
+    assert p.slide_state(image[2:]) is None  # no PE file
+    assert p.slide_state(changed(at["ftol"], filler(4))) is None
+    assert p.slide_state(changed(at["thread"] + p.SLIDE_THREAD_FRAME_CALL, call(0, 0))) is None  # elsewhere
+    assert p.slide_state(changed(frame, b"\xe9")) is None  # the frame patched, the setup not
+    assert p.slide_state(changed(at["setup"] + 2, call(at["setup"] + 2, frame))) is None
+    assert p.slide_state(changed(at["unused"], filler(4))) is None
+    assert p.slide_state(changed(at["unused"] + p.SLIDE_UNUSED_SIZE - 0x10, filler(4))) is None  # its end elsewhere
+    assert p.slide_state(slide_image(imports=False)[0]) is None
+    patched = bytes(p.apply_slide(bytearray(image)))
+    code = at["unused"] + p.load_slide()["symbols"]["table"] - 4
+    assert p.slide_state(bytes(patched[:code]) + b"\0" + patched[code + 1 :]) is None  # code that isn't ours
+    outside = bytearray(patched)
+    outside[frame : frame + 5] = b"\xe9" + struct.pack("<i", 0x100000)  # the code outside the file
+    assert p.slide_state(bytes(outside)) is None
+    post = at["thread"] + p.SLIDE_POST_AT
+    old_post = bytearray(patched)  # frame and setup patched, the thread's post not
+    old_post[post : post + p.SLIDE_POST_SIZE] = image[post : post + p.SLIDE_POST_SIZE]
+    assert p.slide_state(bytes(old_post)) is None
+    assert p.slide_state(changed(post, patched[post : post + p.SLIDE_POST_SIZE])) is None  # only the post patched
+
+
+def test_main_slide(tmp_path, monkeypatch, capsys):
+    exe = tmp_path / "anstoss2.exe"
+    image, _ = slide_image()
+    exe.write_bytes(image)
+    run_main(monkeypatch, "--slide", exe)
+    assert "tables and results slide in row by row: patched" in capsys.readouterr().out
+    assert p.slide_state(exe.read_bytes()) == "patched"
+    run_main(monkeypatch, "--slide", exe)
+    assert "already patched" in capsys.readouterr().out

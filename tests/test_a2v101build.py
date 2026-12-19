@@ -1,4 +1,5 @@
-"""a2v101build.py: the prebuilt src/a2v101.json against a fresh build of src/a2v101.S."""
+"""a2v101build.py: the prebuilt src/a2v101.json, src/a2slide.json and src/a2rotate.json against fresh builds of their
+.S files."""
 
 import json
 import runpy
@@ -37,8 +38,33 @@ def test_every_hook_has_its_symbol():
 
 
 @needs_binutils
-def test_prebuilt_is_up_to_date():
-    assert b.dumps(b.build()) == open(b.OUTPUT).read()
+@pytest.mark.parametrize("source, output", b.TARGETS)
+def test_prebuilt_is_up_to_date(source, output):
+    assert b.dumps(b.build(source)) == open(output).read()
+
+
+def test_slide_code_calls_the_game_through_its_table():
+    """The code of --slide has no address of the game in it: it moves as a whole and reaches the game
+    through the table at its end, which a2patch.py fills."""
+    with open(b.SLIDE_OUTPUT) as f:
+        data = json.load(f)
+    code = bytes.fromhex("".join(data["code"]))
+    assert not data["relative"] and len(code) <= p.SLIDE_UNUSED_SIZE
+    assert data["symbols"]["end"] == len(code) == data["symbols"]["table"] + 4 * 14
+    table = data["base"] + data["symbols"]["table"]
+    assert all(table <= struct.unpack_from("<I", code, at)[0] < data["base"] + len(code) for at in data["absolute"])
+
+
+def test_rotate_code_calls_the_game_through_its_table():
+    """The code of --headings, likewise: only the table's five entries are addresses of the game."""
+    with open(b.ROTATE_OUTPUT) as f:
+        data = json.load(f)
+    code = bytes.fromhex("".join(data["code"]))
+    assert not data["relative"] and len(code) <= p.HEADINGS_SIZE
+    assert data["symbols"]["end"] == len(code) == data["symbols"]["table"] + 4 * len(p.HEADINGS_TABLE)
+    assert [data["symbols"][name] for name in p.HEADINGS_TABLE] == list(range(data["symbols"]["table"], len(code), 4))
+    table = data["base"] + data["symbols"]["table"]
+    assert all(table <= struct.unpack_from("<I", code, at)[0] < data["base"] + len(code) for at in data["absolute"])
 
 
 @needs_binutils
@@ -112,9 +138,7 @@ def test_build_code_that_relocates_differently(monkeypatch):
 @pytest.fixture
 def output(tmp_path, monkeypatch, tiny):
     path = tmp_path / "a2v101.json"
-    monkeypatch.setattr(b, "OUTPUT", str(path))
-    build = b.build
-    monkeypatch.setattr(b, "build", lambda: build(tiny))
+    monkeypatch.setattr(b, "TARGETS", [(tiny, str(path))])
     return path
 
 
@@ -126,7 +150,7 @@ def run_main(monkeypatch, *args):
 @needs_binutils
 def test_main_writes_and_checks(output, tiny, monkeypatch, capsys):
     run_main(monkeypatch)
-    assert output.read_text() == b.dumps(b.build())
+    assert output.read_text() == b.dumps(b.build(tiny))
     assert json.loads(output.read_text())["relative"] == [6]
     assert "written" in capsys.readouterr().out
     run_main(monkeypatch, "--check")

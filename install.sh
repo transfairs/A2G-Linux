@@ -30,7 +30,8 @@
 #    Lutris then asks for the icon (the game's own, A2G-Icon's if it can be fetched, or own files; the
 #    last two also become the picture in the middle of the virtual desktop), optionally imports a data
 #    set and save games, applies the bug fixes (src/a2patch.py --fixes --interviews, src/a2texts.py
-#    --typos) and the balancing patches, text changes and quiz (src/a2quiz.py) the player picks.
+#    --typos) and the balancing patches, sliding tables, text changes and quiz (src/a2quiz.py) the player
+#    picks.
 #
 # Requires: lutris (the distribution package or the Flatpak), ffmpeg, ffprobe, imagemagick, python3,
 # zenity; with the distribution package also gamescope and glib-compile-schemas (in the Flatpak,

@@ -5,8 +5,9 @@
     A2G_GOG_SETUP    GOG's installer setup_anstoss_2_gold_..._(48434).exe (needs innoextract)
     A2G_2007_DVD     the mounted DVD "ANSTOSS 2007" or a folder with its ANSTOSS_2_GOLD/Setup.exe (needs innoextract)
     A2G_INNOEXTRACT  innoextract, if it is not in PATH
-    A2G_PATCHER      a checkout of A2G-Patch; then the 1.01 section is compared with its V101Code.cs and
-                     the patterns of the rewrites with its Patches.cs
+    A2G_PATCHER      a checkout of A2G-Patch; then the 1.01 section is compared with its V101Code.cs, the
+                     patterns of the rewrites, --headings and --slide with its Patches.cs (their code also
+                     with its dll/msvfw32.c)
 
 Everything happens on copies in pytest's tmp_path; the files themselves are only read. .github/pre-release.sh
 sets these from the usual places.
@@ -93,20 +94,22 @@ def dvd_exe(tmp_path):
 
 def install(exe, *fixes):
     """What the installer runs: the bug fixes with the patches it always applies, then each balancing patch
-    on its own page."""
+    and look on its own page."""
     original = exe.read_bytes()
     always = ["--" + k for k in a2patch.ALWAYS]
     out = run("a2patch.py", "--fixes", *always, *fixes, exe)
-    for key in a2patch.BALANCING:
+    asked = a2patch.BALANCING + a2patch.LOOKS
+    for key in asked:
         out += run("a2patch.py", "--" + key, exe)
     assert "unknown version" not in out
-    names = [a2patch.PATCHES[k][0] for k in a2patch.FIXES + a2patch.BALANCING if k in a2patch.PATCHES]
-    names += [a2patch.FILE_PATCHES["interviews"][0]] + [a2patch.FILE_PATCHES["v101"][0]] * ("--v101" in fixes)
+    names = [a2patch.PATCHES[k][0] for k in a2patch.FIXES + asked if k in a2patch.PATCHES]
+    names += [a2patch.FILE_PATCHES[k][0] for k in ("interviews", "slide")]
+    names += [a2patch.FILE_PATCHES["v101"][0]] * ("--v101" in fixes)
     for name in names:
         assert f"{name}: patched" in out, name
     assert (exe.parent / (exe.name + a2patch.BACKUP_SUFFIX)).read_bytes() == original
     patched = exe.read_bytes()
-    again = run("a2patch.py", "--fixes", *always, *fixes, *("--" + k for k in a2patch.BALANCING), exe)
+    again = run("a2patch.py", "--fixes", *always, *fixes, *("--" + k for k in asked), exe)
     assert ": patched" not in again and exe.read_bytes() == patched
     return original, patched
 
@@ -149,9 +152,73 @@ def check_v101_like_a2g_patch(original):
         assert bytes(with_v101[raw : raw + vsize]) == moved
 
 
+# --slide: the unused function the code goes into, and the table at the code's end (timeGetTime, CopyRect,
+# BitBlt and Sleep as their import address table entries; then CDC::SelectGdiObject, CDC::FillSolidRect,
+# the cells with a value, the row's cells, the paint function, _ftol, the end of the thread, AfxBeginThread,
+# the thread and the setup's rest), as found by reading the code of each build
+SLIDE_CD = (
+    0x60D000,
+    (
+        0x67765C,
+        0x67760C,
+        0x677080,
+        0x677254,
+        0x66FD12,
+        0x6727ED,
+        0x5EADA0,
+        0x5E9C90,
+        0x5E9240,
+        0x6566B0,
+        0x5E9AB0,
+        0x66DCD2,
+        0x5E9570,
+        0x5E9A77,
+    ),
+)
+SLIDE_RUN_EXE = (
+    0x611B90,
+    (
+        0xCBAE18,
+        0xCBAD94,
+        0xCBA334,
+        0xCBA72C,
+        0x674B42,
+        0x67761D,
+        0x5EE740,
+        0x5ED630,
+        0x5ECBE0,
+        0x65B4E0,
+        0x5ED450,
+        0x672B02,
+        0x5ECF10,
+        0x5ED417,
+    ),
+)
+
+
+def check_slide(patched, expected, original=None):
+    """The code of --slide in the unused function, with the build's addresses in its table; with original, A2G-Patch
+    keeps the unused function's bytes of the build to take the patch back (TableSlide.Originals)."""
+    unused, table = expected
+    p = a2patch.slide_locate(patched)
+    pe = a2patch.Pe(patched)
+    assert p["is_patched"] and pe.va_at(p["unused"]) == unused
+    at = p["unused"] + a2patch.load_slide()["symbols"]["table"]
+    assert struct.unpack_from(f"<{len(table)}I", patched, at) == table
+    patcher = os.environ.get("A2G_PATCHER")
+    if original is not None and patcher:
+        block = a2g_patch_class((Path(patcher) / "Patches.cs").read_text(encoding="utf-8"), "TableSlide")
+        kept = {
+            int(m[1], 16): base64.b64decode("".join(re.findall(r'"([^"]*)"', m[2])))
+            for m in re.finditer(r"\{ (0x[0-9A-F]+), Convert\.FromBase64String\((.*?)\) \}", block, re.S)
+        }
+        assert kept[unused] == original[p["unused"] : p["unused"] + a2patch.SLIDE_UNUSED_SIZE]
+
+
 def test_cd(cd_exe):
     original, patched = install(cd_exe)
     assert len(patched) > len(original)  # .a2int
+    check_slide(patched, SLIDE_CD, original)
 
 
 def test_cd_manager_events_of_a2g_linux_0_2(cd_exe, tmp_path):
@@ -175,6 +242,7 @@ def test_cd_manager_events_of_a2g_linux_0_2(cd_exe, tmp_path):
 def test_gog(gog_game):
     original, patched = install(gog_game / "run.exe", "--disc-check", "--v101")
     check_run_exe(original, patched)
+    check_slide(patched, SLIDE_RUN_EXE, original)
     check_v101_like_a2g_patch(original)
     for script, done in (("a2resdll.py", "already there"), ("a2data101.py", "already there")):
         run(script, gog_game)
@@ -184,6 +252,7 @@ def test_gog(gog_game):
 def test_2007_cd(dvd_exe):
     original, patched = install(dvd_exe, "--disc-check", "--v101")
     check_run_exe(original, patched)
+    check_slide(patched, SLIDE_RUN_EXE)  # the same addresses as GOG's
     names = [s[0] for s in a2patch.Pe(patched).sections]
     assert names.index(a2patch.INTERVIEW_SECTION) < names.index(a2patch.V101_SECTION_NAME)
     check_v101_like_a2g_patch(original)
@@ -260,6 +329,130 @@ def test_grade_chart_label_is_a2g_patchs():
         a2patch.GRADE_CHART_ASSIGN_CALL,
         a2patch.GRADE_CHART_NEXT_TEXT_CALL,
         a2patch.GRADE_CHART_LOADER_ASSIGN_CALL,
+    ]
+
+
+def pattern_hex(pattern):
+    """A pattern of src/a2patch.py as A2G-Patch writes it: hex digits, "??" for a wildcard."""
+    return "".join("??" if b is None else f"{b:02X}" for b in pattern)
+
+
+def cs_field(block, name):
+    """The expression a C# field or constant name is set to in block (up to its ";" or the next declaration)."""
+    start = re.search(rf"\b{name} = ", block).end()
+    return re.match(r"(.*?)(?=;|,\s+\w+ = )", block[start:], re.S)[1]
+
+
+def cs_int(block, name):
+    """The C# integer constant name of block."""
+    return int(re.match(r"\w+", cs_field(block, name))[0], 0)
+
+
+def cs_ints(block, name):
+    """The C# int array name of block."""
+    return [int(n, 0) for n in re.findall(r"0x[0-9A-Fa-f]+|\d+", cs_field(block, name))]
+
+
+def linked_at_zero(prebuilt):
+    """The code of a prebuilt dict (src/a2v101build.py) linked at 0, as A2G-Patch holds it, in hex."""
+    code = bytearray(bytes.fromhex("".join(prebuilt["code"])))
+    for at in prebuilt["absolute"]:
+        struct.pack_into("<I", code, at, struct.unpack_from("<I", code, at)[0] - prebuilt["base"])
+    assert not prebuilt["relative"]
+    return code.hex().upper()
+
+
+def c_bytes(source, name):
+    """The bytes of the C array name in dll/msvfw32.c, in hex."""
+    body = re.search(rf"static const BYTE {name}\[\d*\] = \{{(.*?)\}};", source, re.S)[1]
+    return "".join(f"{int(b, 16):02X}" for b in re.findall(r"0x[0-9A-Fa-f]{2}", body))
+
+
+def test_headings_are_a2g_patchs():
+    """--headings is A2G-Patch's TableHeadings: the original functions' pattern, the code (also in its DLL), the
+    places of the addresses and the table."""
+    patcher = env_path("A2G_PATCHER")
+    block = a2g_patch_class((patcher / "Patches.cs").read_text(encoding="utf-8"), "TableHeadings")
+    prebuilt = a2patch.load_headings()
+    assert cs_hex(cs_field(block, "OriginalCode")) == pattern_hex(a2patch.HEADINGS_ORIGINAL)
+    assert cs_hex(cs_field(block, "Code")) == linked_at_zero(prebuilt)
+    assert c_bytes((patcher / "dll" / "msvfw32.c").read_text(encoding="utf-8"), "kHeadingsCode") == linked_at_zero(
+        prebuilt
+    )
+    assert cs_ints(block, "Absolute") == prebuilt["absolute"]
+    assert cs_int(block, "Table") == prebuilt["symbols"]["table"]
+    assert cs_int(block, "Size") == a2patch.HEADINGS_SIZE and cs_int(block, "Right") == prebuilt["symbols"]["right"]
+    imports = re.findall(r"new\[\] \{ ([^}]*) \}", cs_field(block, "ImportUses"))
+    assert [[int(n, 0) for n in i.split(",")] for i in imports] == [
+        list(a2patch.HEADINGS_IMPORTS[name]) for name in a2patch.HEADINGS_TABLE[:3]
+    ]
+    calls = re.findall(r"new\[\] \{ ([^}]*) \}", cs_field(block, "Calls"))
+    assert [[int(n, 0) for n in c.split(",")] for c in calls] == [
+        list(a2patch.HEADINGS_CALLS[name]) for name in a2patch.HEADINGS_TABLE[3:]
+    ]
+    assert cs_int(block, "Fill") == 0xCC
+
+
+def test_slide_is_a2g_patchs():
+    """--slide is A2G-Patch's TableSlide: the patterns, the places in them, the code (also in its DLL) and its
+    table."""
+    patcher = env_path("A2G_PATCHER")
+    block = a2g_patch_class((patcher / "Patches.cs").read_text(encoding="utf-8"), "TableSlide")
+    prebuilt = a2patch.load_slide()
+
+    def pattern(name):
+        expression = cs_field(block, name)
+        for part in ("EndThread", "SetupRest", "ThreadHead", "PostOriginal", "PostPatched", "ThreadTail"):
+            if part != name:
+                expression = re.sub(rf"\b{part}\b", lambda m: '"' + pattern(m[0]) + '"', expression)
+        return cs_hex(expression)
+
+    for name, ours in (
+        ("Paint", a2patch.SLIDE_PAINT),
+        ("Rows", a2patch.SLIDE_ROWS),
+        ("ThreadOriginal", a2patch.SLIDE_THREAD),
+        ("ThreadPatched", a2patch.SLIDE_THREAD_PATCHED),
+        ("FrameOriginal", a2patch.SLIDE_FRAME_ORIGINAL),
+        ("FramePatched", a2patch.SLIDE_FRAME_PATCHED),
+        ("SetupOriginal", a2patch.SLIDE_SETUP_ORIGINAL),
+        ("SetupPatched", a2patch.SLIDE_SETUP_PATCHED),
+        ("UnusedHead", a2patch.SLIDE_UNUSED_HEAD),
+        ("UnusedTail", a2patch.SLIDE_UNUSED_TAIL),
+        ("Ftol", a2patch.SLIDE_FTOL),
+        ("BeginThread", a2patch.SLIDE_BEGIN_THREAD),
+    ):
+        assert pattern(name) == pattern_hex(ours), name
+    assert pattern("PostPatched") == a2patch.SLIDE_POST_PATCHED.replace(".", "?").upper()
+    assert cs_int(block, "PaintSelectCall") == a2patch.SLIDE_PAINT_SELECT_CALL
+    assert [cs_int(block, n) for n in ("FillCall", "CellsCall", "RowCall")] == list(a2patch.SLIDE_ROWS_CALLS.values())
+    assert cs_int(block, "ThreadFrameCall") == a2patch.SLIDE_THREAD_FRAME_CALL
+    assert cs_int(block, "FrameAt") == a2patch.SLIDE_FRAME_AT
+    assert (cs_int(block, "PostAt"), cs_int(block, "PostSize")) == (a2patch.SLIDE_POST_AT, a2patch.SLIDE_POST_SIZE)
+    assert cs_int(block, "UnusedSize") == a2patch.SLIDE_UNUSED_SIZE and cs_int(block, "Fill") == a2patch.SLIDE_FILL
+    assert re.findall(r'"(\w+)"', cs_field(block, "Imports")) == list(a2patch.SLIDE_IMPORTS.values())
+    assert cs_hex(cs_field(block, "Code")) == linked_at_zero(prebuilt)
+    assert c_bytes((patcher / "dll" / "msvfw32.c").read_text(encoding="utf-8"), "kSlideCode") == linked_at_zero(
+        prebuilt
+    )
+    assert cs_ints(block, "Absolute") == prebuilt["absolute"]
+    symbols = prebuilt["symbols"]
+    assert [cs_int(block, n) for n in ("Frame", "Start", "Table")] == [symbols[n] for n in ("frame", "start", "table")]
+    # the table: the four imports, then the game's functions in the order A2G-Patch fills them in
+    table = sorted(
+        (at, name) for name, at in symbols.items() if symbols["table"] <= at < symbols["end"] != name != "table"
+    )
+    assert [name for _, name in table] == [
+        *a2patch.SLIDE_IMPORTS,
+        "select_object",
+        "fill_solid_rect",
+        "draw_cells",
+        "draw_row",
+        "paint",
+        "ftol",
+        "end_thread",
+        "begin_thread",
+        "thread",
+        "back",
     ]
 
 

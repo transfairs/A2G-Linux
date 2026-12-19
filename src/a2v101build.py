@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Assembles src/a2v101.S (program changes of patch 1.01) into src/a2v101.json.
+"""Assembles src/a2v101.S (program changes of patch 1.01) into src/a2v101.json and src/a2slide.S (tables
+slide in) into src/a2slide.json.
 
     a2v101build.py [--check]
 
 a2patch.py --v101 puts the code into a new section of run.exe, whose address depends on the
-run.exe. So that installing needs no GNU binutils, the code is assembled here once, at BASE, and
-stored with the places that depend on its address:
+run.exe; a2patch.py --slide puts its code into a function of the game nothing refers to, which lies
+elsewhere in each build. So that installing needs no GNU binutils, the code is assembled here once, at
+BASE, and stored with the places that depend on its address:
 
 - "absolute": 32-bit addresses inside the code itself (they move with it)
 - "relative": rel32 operands of calls and jumps into the game (fixed targets; they move against it)
@@ -14,7 +16,7 @@ stored with the places that depend on its address:
 
 These places are found by assembling at BASE and at BASE + DELTA and comparing; the result is
 checked against a third address. Needs GNU binutils (as, ld, objcopy, nm). Run it after every change
-of a2v101.S; --check only compares src/a2v101.json with a fresh build (exit code 1 if it differs).
+of a .S file; --check only compares the .json files with a fresh build (exit code 1 if one differs).
 """
 
 import json
@@ -28,6 +30,11 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 SOURCE = os.path.join(HERE, "a2v101.S")
 OUTPUT = os.path.join(HERE, "a2v101.json")
+SLIDE_SOURCE = os.path.join(HERE, "a2slide.S")
+SLIDE_OUTPUT = os.path.join(HERE, "a2slide.json")
+ROTATE_SOURCE = os.path.join(HERE, "a2rotate.S")
+ROTATE_OUTPUT = os.path.join(HERE, "a2rotate.json")
+TARGETS = [(SOURCE, OUTPUT), (SLIDE_SOURCE, SLIDE_OUTPUT), (ROTATE_SOURCE, ROTATE_OUTPUT)]  # (source, prebuilt)
 BASE = 0x10000000
 DELTA = 0x10000
 CHECK_AT = 0x1234000  # third address, with carries into the upper bytes
@@ -66,10 +73,11 @@ def relocate(prebuilt, address):
 
 def build(source=SOURCE):
     """The prebuilt dict of source (see the module docstring)."""
+    name = os.path.basename(source)
     code, symbols = assemble(source, BASE)
     moved, moved_symbols = assemble(source, BASE + DELTA)
     if len(moved) != len(code) or any(moved_symbols[k] - v != DELTA for k, v in symbols.items()):
-        sys.exit("a2v101.S: the code changes its size or layout with its address")
+        sys.exit(f"{name}: the code changes its size or layout with its address")
     absolute, relative = [], []
     at = 0
     while at <= len(code) - 4:
@@ -87,7 +95,7 @@ def build(source=SOURCE):
         "code": [code[i : i + LINE].hex() for i in range(0, len(code), LINE)],
     }
     if relocate(prebuilt, CHECK_AT) != assemble(source, CHECK_AT):
-        sys.exit("a2v101.S: relocating the code does not give what as/ld give")
+        sys.exit(f"{name}: relocating the code does not give what as/ld give")
     return prebuilt
 
 
@@ -96,20 +104,22 @@ def dumps(prebuilt):
 
 
 def main():
-    """Writes a fresh build to OUTPUT; with --check, exits with a message if OUTPUT differs from it."""
+    """Writes a fresh build of each source of TARGETS to its .json; with --check, exits with a message if one
+    differs from it."""
     check = sys.argv[1:] == ["--check"]
     if sys.argv[1:] and not check:
         sys.exit(__doc__)
-    text = dumps(build())
-    if check:
-        with open(OUTPUT) as f:
-            if f.read() != text:
-                sys.exit(f"{OUTPUT} is out of date, run src/a2v101build.py")
-        print(f"{OUTPUT} is up to date")
-        return
-    with open(OUTPUT, "w") as f:
-        f.write(text)
-    print(f"{OUTPUT} written")
+    for source, output in TARGETS:
+        text = dumps(build(source))
+        if check:
+            with open(output) as f:
+                if f.read() != text:
+                    sys.exit(f"{output} is out of date, run src/a2v101build.py")
+            print(f"{output} is up to date")
+            continue
+        with open(output, "w") as f:
+            f.write(text)
+        print(f"{output} written")
 
 
 if __name__ == "__main__":

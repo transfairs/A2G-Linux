@@ -3,8 +3,8 @@
 """Sets up and patches Anstoss 2 Gold inside the Wine prefix: the work of the lutris.net scripts.
 
     a2patcher.exe <gog|2007|cd> <source> [--dataset zip|dir] [--saves zip|dir] [--negotiation yes]
-                  [--goals yes] [--speeches yes] [--coaches yes] [--euro yes] [--centreback yes]
-                  [--names yes] [--quiz MODE]
+                  [--goals yes] [--speeches yes] [--coaches yes] [--slide yes] [--euro yes]
+                  [--centreback yes] [--names yes] [--quiz MODE]
 
 The options are the questions of the installers (lowercase ids of their input menus), with their answers.
 
@@ -35,8 +35,8 @@ and GOG also --disc-check and --v101), the Indeo 3 videos converted to MS Video 
 decoder; ffmpeg.exe from the release, a build with just these codecs), for 2007 and GOG the data of
 patch 1.01 (src/a2data101.py), for GOG the dialog styles of 1999 (src/a2resdll.py), a data set and
 save games (src/a2import.py) from a zip file or folder picked in Windows' dialog (Wine's, which
-reaches the home folder through drive Z:), the balancing patches asked for, the typing errors and
-the text switches asked for (src/a2texts.py) and the quiz (src/a2quiz.py).
+reaches the home folder through drive Z:), the balancing patches and the sliding tables asked for,
+the typing errors and the text switches asked for (src/a2texts.py) and the quiz (src/a2quiz.py).
 
 The game folder is C:\\Spiele\\Anstoss 2 Gold (--game for the tests). a2start.exe, a2setup.exe and
 ffmpeg.exe are taken from the folder of this program. Exit status 1 if a step fails.
@@ -69,7 +69,7 @@ FIXES = {"gog": ["--disc-check", "--v101"], "2007": ["--disc-check", "--v101"], 
 GOG_LEFT_OUT = {"__redist", "__support", "app", "commonappdata", "ddraw.dll", "game.sdb"}
 # the questions: id of the input menu, its answers (the first one is the default)
 QUESTIONS = {"DATASET": ("none", "zip", "dir"), "SAVES": ("none", "dir", "zip")}
-QUESTIONS.update({k.upper(): ("no", "yes") for k in a2patch.BALANCING})
+QUESTIONS.update({k.upper(): ("no", "yes") for k in a2patch.BALANCING + a2patch.LOOKS})
 QUESTIONS.update({k: ("no", "yes") for k in a2texts.QUESTIONS})
 QUESTIONS["QUIZ"] = tuple(a2quiz.MODES)
 CD_DRIVE = "d"
@@ -384,7 +384,7 @@ def patch(variant, game, ffmpeg, a):
     if variant == "gog":
         run(a2resdll.main, game)
     import_files(game, a)
-    for key in a2patch.BALANCING:
+    for key in a2patch.BALANCING + a2patch.LOOKS:
         if a[key.upper()] == "yes":
             run(a2patch.main, option(key), exe)
     run(a2texts.main, *(option(k) for k in a2texts.ALWAYS), game)

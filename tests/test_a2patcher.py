@@ -486,6 +486,7 @@ def test_patch_gog_with_everything(tmp_path, recorded):
         ("a2patch", ["--goals", exe]),
         ("a2patch", ["--speeches", exe]),
         ("a2patch", ["--coaches", exe]),
+        ("a2patch", ["--slide", exe]),
         ("a2texts", ["--typos", g]),
         ("a2texts", ["--euro", g]),
         ("a2texts", ["--centre-back", g]),

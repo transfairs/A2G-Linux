@@ -301,6 +301,15 @@ script:
           - 'yes': Trainer-Nachwuchs verbessern
         preselect: 'no'
 
+    # Optional (A2G-Patch: "Optik"): tables and results slide in as in "ANSTOSS 2: Verlängerung!"
+    - input_menu:
+        description: 'Tabellen und Ergebnisse wie in der Verlängerung hereingleiten lassen? In „ANSTOSS 2: Verlängerung!“ bauen sich Tabellen und Ergebnislisten mit einer Animation auf: Die Kopfzeile schiebt sich hoch, dann gleiten die Zeilen nacheinander herein. Anstoss 2 Gold zeigt sie sofort ganz an. Der Patch holt die Animation zurück.'
+        id: SLIDE
+        options:
+          - 'no': Original beibehalten
+          - 'yes': Zeilen hereingleiten lassen
+        preselect: 'no'
+
     # Texts from A2G-Patch in RESDLL.dll, the event texts and the tips (src/a2texts.py, see README); the
     # typing errors are fixed every time
     - input_menu:
@@ -346,4 +355,4 @@ script:
         name: wineexec
         prefix: $GAMEDIR
         executable: $CACHE/a2g/src/a2patcher.exe
-        args: 'gog "$CACHE/gog" --dataset $INPUT_DATASET --saves $INPUT_SAVES --negotiation $INPUT_NEGOTIATION --goals $INPUT_GOALS --speeches $INPUT_SPEECHES --coaches $INPUT_COACHES --euro $INPUT_EURO --centreback $INPUT_CENTREBACK --names $INPUT_NAMES --quiz $INPUT_QUIZ'
+        args: 'gog "$CACHE/gog" --dataset $INPUT_DATASET --saves $INPUT_SAVES --negotiation $INPUT_NEGOTIATION --goals $INPUT_GOALS --speeches $INPUT_SPEECHES --coaches $INPUT_COACHES --slide $INPUT_SLIDE --euro $INPUT_EURO --centreback $INPUT_CENTREBACK --names $INPUT_NAMES --quiz $INPUT_QUIZ'

@@ -87,7 +87,12 @@ def patcher_step(variant):
 
 
 def balancing_questions(script):
-    return [q for q in questions(script) if q[0] not in OTHER_QUESTIONS + tuple(a2texts.QUESTIONS)]
+    looks = tuple(k.upper() for k in a2patch.LOOKS)
+    return [q for q in questions(script) if q[0] not in OTHER_QUESTIONS + tuple(a2texts.QUESTIONS) + looks]
+
+
+def looks_questions(script):
+    return [q for q in questions(script) if q[0] in {k.upper() for k in a2patch.LOOKS}]
 
 
 def text_questions(script):
@@ -116,6 +121,22 @@ def test_balancing_questions_in_order(variant):
         assert f'test "$INPUT_{key}" != yes || python3 ' in command
         assert f'/src/a2patch.py" --{key.lower()} "' in command
         assert command.endswith(f'/{VARIANTS[variant][1]}"')
+
+
+@pytest.mark.parametrize("variant", VARIANTS)
+def test_looks_questions_follow_the_balancing_patches(variant):
+    """One page each, right behind the balancing patches, the original preselected."""
+    for script in (render(variant), lutris_script(variant)):
+        ids = [q[0] for q in questions(script)]
+        first = ids.index(a2patch.BALANCING[-1].upper()) + 1
+        assert ids[first : first + len(a2patch.LOOKS)] == [k.upper() for k in a2patch.LOOKS]
+        for key, _, options, preselect, _ in looks_questions(script):
+            assert preselect == "no" and options[0] == {"no": "Original beibehalten"} and "yes" in options[1]
+    for key, _, _, _, command in looks_questions(render(variant)):
+        assert command.startswith(f'test "$INPUT_{key}" != yes || python3 ')
+        assert command.endswith(
+            f'/src/a2patch.py" --{key.lower()} "$GAMEDIR/drive_c/Spiele/Anstoss 2 Gold/{VARIANTS[variant][1]}"'
+        )
 
 
 @pytest.mark.parametrize("variant", VARIANTS)
@@ -163,12 +184,13 @@ def test_lutris_script_runs_in_lutris_flatpak(variant):
 
 @pytest.mark.parametrize("variant", VARIANTS)
 def test_text_questions_follow_the_balancing_patches(variant):
-    """One page each for the Euro and the centre-back, one for the names; the typing errors every time, before
-    them and after patch 1.01's data and the dialog styles; the contract terms only on the command line."""
+    """One page each for the Euro and the centre-back, one for the names, behind the balancing patches and
+    the looks; the typing errors every time, before them and after patch 1.01's data and the dialog styles;
+    the contract terms only on the command line."""
     game = '"$GAMEDIR/drive_c/Spiele/Anstoss 2 Gold"'
     for script in (render(variant), lutris_script(variant)):
         ids = [q[0] for q in questions(script)]
-        first = ids.index(a2patch.BALANCING[-1].upper()) + 1
+        first = ids.index((a2patch.BALANCING + a2patch.LOOKS)[-1].upper()) + 1
         assert ids[first : first + len(a2texts.QUESTIONS)] == list(a2texts.QUESTIONS)
         for key, _, options, preselect, command in text_questions(script):
             assert preselect == "no" and options[0] == {"no": "Original beibehalten"} and "yes" in options[1]
@@ -226,9 +248,10 @@ def test_fixes_applied_on_every_install(variant):
 
 
 def test_fixes_and_balancing_are_all_code_patches():
-    every = set(a2patch.FIXES) | set(a2patch.ALWAYS) | set(a2patch.BALANCING) | {"disc_check", "v101"}
+    groups = a2patch.FIXES + a2patch.ALWAYS + a2patch.BALANCING + a2patch.LOOKS
+    every = set(groups) | {"disc_check", "v101"}
     assert every == set(a2patch.PATCHES) | set(a2patch.FILE_PATCHES)
-    assert len(every) == len(a2patch.FIXES + a2patch.ALWAYS + a2patch.BALANCING) + 2
+    assert len(every) == len(groups) + 2
 
 
 def test_patches_applied_every_time_are_not_asked():
@@ -247,7 +270,7 @@ def test_lutris_scripts_download_the_release_asset():
 
 def test_readme_documents_every_patch():
     readme = text("README.md")
-    for key in a2patch.FIXES + a2patch.ALWAYS + a2patch.BALANCING + ("disc_check", "v101", "fixes"):
+    for key in a2patch.FIXES + a2patch.ALWAYS + a2patch.BALANCING + a2patch.LOOKS + ("disc_check", "v101", "fixes"):
         assert f"`--{key.replace('_', '-')}`" in readme, key
     for patch in a2texts.PATCHES:
         assert f"`{option(patch.option)}`" in readme, patch.option

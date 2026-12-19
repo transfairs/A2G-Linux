@@ -132,7 +132,7 @@ missing=""
 for f in $(needed lutris.net/*.yml); do
   [[ -e "$out/$f" ]] || built "$f" || missing+=" $f"
 done
-for f in src/a2start.exe src/a2setup.exe src/a2v101.json src/a2manager.json src/a2patcher.py; do [[ -e "$out/$f" ]] || missing+=" $f"; done
+for f in src/a2start.exe src/a2setup.exe src/a2v101.json src/a2slide.json src/a2rotate.json src/a2manager.json src/a2patcher.py; do [[ -e "$out/$f" ]] || missing+=" $f"; done
 if [[ -n "$missing" ]]; then
   report FAIL "release archive" "missing:$missing"
 else
