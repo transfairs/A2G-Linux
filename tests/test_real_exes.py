@@ -539,7 +539,24 @@ def check_quiz(game):
     assert path.read_bytes() == before
 
 
+def take_back(game):
+    """Takes back every text and quiz switch an installation left on (the installer always sets --typos) and
+    checks that none of their changes remain in RESDLL.dll and the event files."""
+    run("a2texts.py", "--off", *TEXT_OPTIONS, game)
+    run("a2quiz.py", "original", game)
+    assert run("a2quiz.py", "status", game) == "Quizfragen: off\nNeue Quizfragen: off\n"
+    files = a2texts.GameFiles(str(game))
+    assert all(a2texts.state(p, files) == "off" for p in a2texts.PATCHES)
+    dll = files.read("RESDLL.dll")
+    assert a2texts.plain_resources(dll) == dll
+    for name in a2texts.EVENT_FILES:
+        data = files.read(name)
+        assert data is None or a2texts.plain_events(data) == data, name
+
+
 def test_cd_texts(tmp_path):
+    """The texts next to A2G_CD_EXE, usually those of an installation: its switches are taken back on the
+    copy first, then the checks start from the release's texts."""
     folder = env_path("A2G_CD_EXE").parent
     for name in ("RESDLL.dll", "TEXTE/EreigGld.saq", "TEXTE/tips.txt", "TEXTE/fort.saq"):
         source = Path(a2texts.GameFiles(str(folder)).path(name))
@@ -547,6 +564,7 @@ def test_cd_texts(tmp_path):
             pytest.skip(f"no {name} next to A2G_CD_EXE")
         (tmp_path / name).parent.mkdir(exist_ok=True)
         shutil.copyfile(source, tmp_path / name)
+    take_back(tmp_path)
     check_texts(tmp_path)
     check_quiz(tmp_path)
 
