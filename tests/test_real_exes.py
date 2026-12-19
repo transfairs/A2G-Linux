@@ -155,7 +155,8 @@ def check_v101_like_a2g_patch(original):
 # --slide: the unused function the code goes into, and the table at the code's end (timeGetTime, CopyRect,
 # BitBlt and Sleep as their import address table entries; then CDC::SelectGdiObject, CDC::FillSolidRect,
 # the cells with a value, the row's cells, the paint function, _ftol, the end of the thread, AfxBeginThread,
-# the thread and the setup's rest), as found by reading the code of each build
+# the thread and the setup's rest), as found by reading the code of each build; the 2007 CD's unpacked run.exe has
+# the functions at GOG's addresses but its import entries where the CD's are
 SLIDE_CD = (
     0x60D000,
     (
@@ -194,11 +195,22 @@ SLIDE_RUN_EXE = (
         0x5ED417,
     ),
 )
+SLIDE_2007 = (
+    0x611B90,
+    (
+        0x67C65C,
+        0x67C60C,
+        0x67C080,
+        0x67C254,
+        *SLIDE_RUN_EXE[1][4:],
+    ),
+)
 
 
 def check_slide(patched, expected, original=None):
     """The code of --slide in the unused function, with the build's addresses in its table; with original, A2G-Patch
-    keeps the unused function's bytes of the build to take the patch back (TableSlide.Originals)."""
+    keeps the unused function's bytes of the build, by its import entry of timeGetTime, to take the patch back
+    (TableSlide.Originals)."""
     unused, table = expected
     p = a2patch.slide_locate(patched)
     pe = a2patch.Pe(patched)
@@ -212,7 +224,7 @@ def check_slide(patched, expected, original=None):
             int(m[1], 16): base64.b64decode("".join(re.findall(r'"([^"]*)"', m[2])))
             for m in re.finditer(r"\{ (0x[0-9A-F]+), Convert\.FromBase64String\((.*?)\) \}", block, re.S)
         }
-        assert kept[unused] == original[p["unused"] : p["unused"] + a2patch.SLIDE_UNUSED_SIZE]
+        assert kept[table[0]] == original[p["unused"] : p["unused"] + a2patch.SLIDE_UNUSED_SIZE]
 
 
 def test_cd(cd_exe):
@@ -252,7 +264,7 @@ def test_gog(gog_game):
 def test_2007_cd(dvd_exe):
     original, patched = install(dvd_exe, "--disc-check", "--v101")
     check_run_exe(original, patched)
-    check_slide(patched, SLIDE_RUN_EXE)  # the same addresses as GOG's
+    check_slide(patched, SLIDE_2007, original)
     names = [s[0] for s in a2patch.Pe(patched).sections]
     assert names.index(a2patch.INTERVIEW_SECTION) < names.index(a2patch.V101_SECTION_NAME)
     check_v101_like_a2g_patch(original)
