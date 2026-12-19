@@ -37,6 +37,8 @@ patch 1.01 (src/a2data101.py), for GOG the dialog styles of 1999 (src/a2resdll.p
 save games (src/a2import.py) from a zip file or folder picked in Windows' dialog (Wine's, which
 reaches the home folder through drive Z:), the balancing patches and the sliding tables asked for,
 the typing errors and the text switches asked for (src/a2texts.py) and the quiz (src/a2quiz.py).
+Last, the title bar font once more in the registry, with the value of the installers' registry step,
+so that scripts submitted to lutris.net earlier get it from the release as well.
 
 The game folder is C:\\Spiele\\Anstoss 2 Gold (--game for the tests). a2start.exe, a2setup.exe and
 ffmpeg.exe are taken from the folder of this program. Exit status 1 if a step fails.
@@ -80,6 +82,10 @@ MOUNTMGR = "\\\\.\\MountPointManager"
 DEFINE_UNIX_DRIVE = (0x6D << 16) | (3 << 14) | (32 << 2)
 UNIX_DRIVE = struct.Struct("<IIIIQHHHH")
 DRIVE_CDROM = 5
+# the title bar font, as the installers' registry step sets it (LOGFONTW: Tahoma, 11 pixels high as a
+# negative height, weight 400, DEFAULT_CHARSET); tests/test_consistency.py compares them
+WINDOW_METRICS = "Control Panel\\Desktop\\WindowMetrics"
+CAPTION_FONT = struct.pack("<lllll8B64s", -11, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, "Tahoma".encode("utf-16-le"))
 
 
 class Failed(Exception):
@@ -219,6 +225,21 @@ def mount_cdrom(letter, folder):
     if not ok:
         raise Failed(f"drive {letter.upper()}: could not be set up")
     print(f"{folder} is drive {letter.upper()}:")
+
+
+def set_caption_font():
+    """Writes CAPTION_FONT as CaptionFont under HKEY_CURRENT_USER\\Control Panel\\Desktop\\WindowMetrics of
+    the prefix, over what the lutris.net script's registry step wrote before (scripts submitted to
+    lutris.net earlier set another font). A failure is reported and doesn't stop the installation."""
+    import winreg
+
+    try:
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, WINDOW_METRICS, 0, winreg.KEY_SET_VALUE) as key:
+            winreg.SetValueEx(key, "CaptionFont", 0, winreg.REG_BINARY, CAPTION_FONT)
+    except OSError as e:
+        print(f"Title bar font not set: {e}")
+        return
+    print("Title bar font: Tahoma, 11 pixels")
 
 
 def run_setup(command):
@@ -416,6 +437,7 @@ def main(mount=mount_cdrom, setup=run_setup):
         else:
             install_cd(src, a.game, a.ffmpeg, mount, setup)
         patch(a.variant, a.game, a.ffmpeg, vars(a))
+        set_caption_font()
     except (Failed, OSError) as e:
         sys.exit(f"Installation failed: {e}")
     print("Anstoss 2 Gold is set up in " + a.game)

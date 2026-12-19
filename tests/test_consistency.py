@@ -247,6 +247,17 @@ def test_fixes_applied_on_every_install(variant):
     assert a2patcher.EXE[PATCHER[variant]] == VARIANTS[variant][1]
 
 
+@pytest.mark.parametrize("variant", VARIANTS)
+def test_caption_font_is_the_patchers(variant):
+    """The title bar font of the installers' registry step is the one src/a2patcher.py writes last, under
+    the same key."""
+    for script in (render(variant), lutris_script(variant)):
+        found = [v for kind, v in steps(script) if kind == "task" and v.get("key") == "CaptionFont"]
+        assert len(found) == 1 and found[0]["name"] == "set_regedit" and found[0]["type"] == "REG_BINARY"
+        assert found[0]["path"] == "HKEY_CURRENT_USER\\" + a2patcher.WINDOW_METRICS
+        assert bytes.fromhex(found[0]["value"]) == a2patcher.CAPTION_FONT
+
+
 def test_fixes_and_balancing_are_all_code_patches():
     groups = a2patch.FIXES + a2patch.ALWAYS + a2patch.BALANCING + a2patch.LOOKS
     every = set(groups) | {"disc_check", "v101"}

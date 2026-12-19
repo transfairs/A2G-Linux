@@ -1,5 +1,6 @@
 """a2patcher.py with stand-ins for ffmpeg, Wine's kernel32 and the scripts it runs: no game files needed."""
 
+import contextlib
 import ctypes
 import os
 import runpy
@@ -284,6 +285,48 @@ def test_mount_cdrom_refused(kernel32):
     assert kernel32.closed == [8]
 
 
+class FakeWinreg:
+    """A stand-in for winreg that records the values written, or fails with error."""
+
+    HKEY_CURRENT_USER, KEY_SET_VALUE, REG_BINARY = "HKCU", 2, 3
+
+    def __init__(self, error=None):
+        self.error, self.values = error, []
+
+    def CreateKeyEx(self, root, path, reserved, access):
+        if self.error:
+            raise self.error
+        self.path = (root, path, reserved, access)
+        return contextlib.nullcontext(self)
+
+    def SetValueEx(self, key, name, reserved, kind, data):
+        self.values.append((key, name, reserved, kind, data))
+
+
+def test_set_caption_font(monkeypatch, capsys):
+    reg = FakeWinreg()
+    monkeypatch.setitem(sys.modules, "winreg", reg)
+    p.set_caption_font()
+    assert reg.path == ("HKCU", "Control Panel\\Desktop\\WindowMetrics", 0, 2)
+    assert reg.values == [(reg, "CaptionFont", 0, 3, p.CAPTION_FONT)]
+    assert capsys.readouterr().out == "Title bar font: Tahoma, 11 pixels\n"
+
+
+def test_caption_font_is_a_logfontw():
+    """LOGFONTW: height -11 (pixels, not points), weight 400, DEFAULT_CHARSET, face name Tahoma."""
+    font = p.CAPTION_FONT
+    assert len(font) == 92
+    assert int.from_bytes(font[:4], "little", signed=True) == -11
+    assert int.from_bytes(font[16:20], "little") == 400 and font[23] == 1
+    assert font[28:].decode("utf-16-le").rstrip("\0") == "Tahoma"
+
+
+def test_set_caption_font_failed(monkeypatch, capsys):
+    monkeypatch.setitem(sys.modules, "winreg", FakeWinreg(PermissionError("denied")))
+    p.set_caption_font()
+    assert capsys.readouterr().out == "Title bar font not set: denied\n"
+
+
 def test_run_setup():
     p.run_setup([sys.executable, "-c", "pass"])
     with pytest.raises(p.Failed, match="did not finish"):
@@ -523,6 +566,7 @@ def test_main(tmp_path, monkeypatch, capsys, variant):
     for name in ("install_gog", "install_2007", "install_cd"):
         monkeypatch.setattr(p, name, lambda *a, name=name: calls.append((name, a)))
     monkeypatch.setattr(p, "patch", lambda *a: calls.append(("patch", a)))
+    monkeypatch.setattr(p, "set_caption_font", lambda: calls.append(("caption font", ())))
     game = str(tmp_path / "game")
     call_main(monkeypatch, variant, str(tmp_path), "--game", game, "--ffmpeg", "ff", "--goals", "yes", "--quiz", "new")
     src = str(tmp_path)
@@ -535,6 +579,7 @@ def test_main(tmp_path, monkeypatch, capsys, variant):
     assert calls[1][0] == "patch" and calls[1][1][:3] == (variant, game, "ff")
     chosen = {k: v for k, v in calls[1][1][3].items() if k in p.QUESTIONS}
     assert chosen == answers(GOALS="yes", QUIZ="new")
+    assert calls[2:] == [("caption font", ())]
     assert "Anstoss 2 Gold is set up in " + game in capsys.readouterr().out
 
 
