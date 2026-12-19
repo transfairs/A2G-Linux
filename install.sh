@@ -227,7 +227,7 @@ fi
 if [[ "$LUTRIS_KIND" == flatpak ]] && [[ ! -f "$PKG/src/gsdisplay.so" || "$PKG/src/gsdisplay.c" -nt "$PKG/src/gsdisplay.so" ]]; then
   gcc -O2 -Wall -shared -fPIC -o "$PKG/src/gsdisplay.so" "$PKG/src/gsdisplay.c" || die "could not build gsdisplay.so"
 fi
-if [[ "$LUTRIS_KIND" == flatpak ]] && ! flatpak list --columns=application | grep -q '^org.freedesktop.Platform.VulkanLayer.gamescope$'; then
+if [[ "$LUTRIS_KIND" == flatpak ]] && ! grep -q '^org.freedesktop.Platform.VulkanLayer.gamescope$' < <(flatpak list --columns=application); then
   echo "Note: Gamescope for Lutris' Flatpak is missing, the game will run in a 640x480 window."
   echo "      Install it with: flatpak install flathub org.freedesktop.Platform.VulkanLayer.gamescope"
 fi
@@ -269,7 +269,7 @@ cd_prepare() {
   # --- Copy the CD and convert videos -----------------------------------------
   if [[ ! -d "$CDCOPY" ]]; then
     echo "Copying CD to $CDCOPY ..."
-    mkdir -p "$CDCOPY"; cp -r "$CD"/. "$CDCOPY"/; chmod -R u+w "$CDCOPY"
+    mkdir -p "$CDCOPY"; cp -R "$CD"/. "$CDCOPY"/; chmod -R u+w "$CDCOPY"
   fi
   convert_videos "$CDCOPY"
 
