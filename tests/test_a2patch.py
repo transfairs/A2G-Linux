@@ -1239,7 +1239,7 @@ def test_rewrites_sites_needs_every_place():
     assert p.rewrites_sites(bytes.fromhex("0f0b01cc"), (a, b)) is None
 
 
-# --- events, crashes, competence, grades, appearances, fish poisoning, manager events ---------------
+# --- events, crashes, competence, grades, appearances, fish poisoning, promotion, manager events ----
 # The patterns are A2G-Patch's (tests/test_real_exes.py compares them with Patches.cs); here each patch is
 # applied to its places filled in, found as patched and taken back.
 
@@ -1249,6 +1249,7 @@ NEW_PLACES = {
     "competence": ((p.COMPETENCE_ORIGINAL, p.COMPETENCE_PATCHED),),
     "appearances": p.APPEARANCES_PLACES,
     "fish": ((p.FISH_ORIGINAL, p.FISH_PATCHED),),
+    "promotion": ((p.PROMOTION_ORIGINAL, p.PROMOTION_PATCHED),),
     "referee": ((p.REFEREE_ORIGINAL, p.REFEREE_PATCHED),),
 }
 
@@ -1300,6 +1301,12 @@ def test_new_patches_keep_their_call_targets():
                     assert i + struct.unpack_from("<i", old, i)[0] == j + struct.unpack_from("<i", new, j)[0]
                     moved += i != j
     assert moved
+
+
+def test_promotion_answers_zero_for_germany():
+    """Only "mov ax,dx" (the year modulo 3) becomes "xor ax,ax"; the year's address stays the game's."""
+    ((_, old, new, _),) = p.promotion_sites(places_image("promotion"))
+    assert {i: (a, b) for i, (a, b) in enumerate(zip(old, new)) if a != b} == {27: (0x8B, 0x31), 28: (0xC2, 0xC0)}
 
 
 # --- grade chart: "Noten/6" from the exe -----------------------------------------------------------------
@@ -1496,6 +1503,135 @@ def test_load_manager_code():
     code = p.load_manager_code()
     assert list(code["builds"]) == ["1999", "gog", "2007"]
     assert code["cases"] == [13, 21, 25, 34, 35, 39]
+
+
+# --- new players' secondary positions ---------------------------------------------------------------------
+
+POSITION_TABLE_VA, POSITION_JUMPS_VA = 0x6C2948, 0x5A0288
+RAND_VA = 0x401000  # rand is at the start of pe_file's data
+
+
+def positions_image(switch=False, room=0x300, other_rand=False, hooked=0, table=POSITION_TABLE_VA):
+    """A PE file with the four places (the youth players' as the 1999 exe's switch, or hooked ones as with 1.01),
+    then room zeros; other_rand lets the last check call something else, table is the last place's."""
+    data = bytearray(filler(16))
+    for k in range(4):
+        if switch and k == 0:
+            block = bytearray(concrete(p.POSITION_SWITCH))
+            struct.pack_into("<I", block, p.POSITION_AT + p.POSITION_SWITCH_TABLE_AT, POSITION_TABLE_VA)
+            struct.pack_into("<I", block, p.POSITION_AT + p.POSITION_SWITCH_JUMPS_AT, POSITION_JUMPS_VA)
+            calls = [2] + [p.POSITION_AT + at for at in p.POSITION_SWITCH_RAND_CALLS]
+        else:
+            block = bytearray(concrete(p.POSITION_HOOKED if k < hooked else p.POSITION_PLACES[k // 3][0]))
+            if k >= hooked:
+                value = table if k == 3 else POSITION_TABLE_VA
+                struct.pack_into("<I", block, p.POSITION_AT + p.POSITION_TABLE_AT, value)
+            calls = [2]
+        for call in calls:
+            struct.pack_into("<i", block, call + 1, (other_rand and k == 3) - (len(data) + call + 5))
+        data += block + filler(16)
+    image = bytearray(pe_file(bytes(data) + bytes(-len(data) % 0x200 + room)))
+    struct.pack_into("<I", image, 0x178 + 36, 0x60000020)  # .text is executable
+    return bytes(image)
+
+
+def check_positions(image, helper_at, neighbours_at):
+    """All places call the helper, which calls rand and reads the neighbours."""
+    pe = p.Pe(image)
+    helper = pe.va_at(helper_at)
+    found = p.positions_locate(image)
+    assert found["is_patched"] and found["table"] == POSITION_TABLE_VA and found["rand"] == RAND_VA
+    for at, _ in found["places"]:
+        assert pe.va_at(at + 2) + 5 + struct.unpack_from("<i", image, at + 3)[0] == helper
+        assert struct.unpack_from("<I", image, at + 9)[0] == POSITION_TABLE_VA
+    for at in p.POSITION_RAND_CALLS:
+        assert helper + at + 4 + struct.unpack_from("<i", image, helper_at + at)[0] == RAND_VA
+    address = struct.unpack_from("<I", image, helper_at + p.POSITION_NEIGHBOURS_AT)[0]
+    assert address == pe.va_at(neighbours_at) - 4
+    assert struct.unpack_from("<9H", image, neighbours_at) == p.POSITION_NEIGHBOURS
+
+
+def test_positions_in_room_of_last_section():
+    image = positions_image()
+    assert p.positions_state(image) == "original"
+    out = bytes(p.apply_positions(bytearray(image)))
+    assert p.positions_state(out) == "patched" and len(out) == len(image)
+    at = ((len(image) - 177) & ~15) - 0x100 - 0x30 - 0x60  # A2G-Patch's place
+    check_positions(out, at, at - 0x20)
+    assert not any(out[at - 0x20 + 18 : at])
+
+
+def test_positions_in_the_1999_switch():
+    image = positions_image(switch=True, room=0)
+    out = bytes(p.apply_positions(bytearray(image)))
+    assert p.positions_state(image) == "original" and p.positions_state(out) == "patched"
+    at = p.find_all(image, p.POSITION_SWITCH)[0] + p.POSITION_AT
+    assert out[at : at + 7] == bytes.fromhex("e802000000eb6d")  # call helper / jmp behind the switch
+    check_positions(out, at + 7, at + 7 + len(p.POSITION_HELPER))
+    assert struct.unpack_from("<I", out, at + 0x70)[0] == POSITION_JUMPS_VA
+    assert out[at + 0x74 : at + 0x84] == image[at + 0x74 : at + 0x84]
+
+
+def test_positions_in_section_of_their_own(monkeypatch):
+    """In front of 1.01's section, whichever of the two comes first."""
+    monkeypatch.setattr(p, "V101_HOOKS", [])
+    image = positions_image(room=0)
+    assert p.positions_state(image) == "original"
+    out = bytes(p.apply_positions(bytearray(image)))
+    name, vsize, _, _, raw, _ = p.Pe(out).sections[-1]
+    assert (name, vsize) == (p.POSITION_SECTION, 0x20 + len(p.POSITION_HELPER))
+    check_positions(out, raw + 0x20, raw)
+    both = bytes(p.apply_positions(p.apply_v101(bytearray(image))))
+    assert [s[0] for s in p.Pe(both).sections] == [".text", p.POSITION_SECTION, p.V101_SECTION_NAME]
+    assert both == bytes(p.apply_v101(bytearray(out)))
+
+
+def test_positions_and_v101_share_a_place(monkeypatch):
+    """The youth players' place: taken over from 1.01's jump, then left alone by 1.01."""
+    image = positions_image()
+    at = p.find_all(image, p.POSITION_PLACES[0][0])[0] + p.POSITION_AT
+    original = image[at : at + p.POSITION_LENGTH]
+    monkeypatch.setattr(p, "V101_HOOKS", [(p.Pe(image).va_at(at), original.hex(), "fix_5a2836", None)])
+    with_v101 = bytes(p.apply_v101(bytearray(image)))
+    assert p.find_all(with_v101, p.POSITION_HOOKED) == [at - p.POSITION_AT]
+    assert p.positions_state(with_v101) == "original"
+    positions = bytes(p.apply_positions(bytearray(image)))
+    assert p.v101_state(positions) == "original"
+    both = bytes(p.apply_positions(bytearray(with_v101)))
+    assert both == bytes(p.apply_v101(bytearray(positions)))
+    assert p.positions_state(both) == "patched" and p.v101_state(both) == "patched"
+    assert bytes(p.remove_v101(bytearray(both))) == positions
+
+
+def test_positions_unknown():
+    image = positions_image()
+    assert p.positions_state(filler(64)) is None
+    assert p.positions_state(positions_image(other_rand=True)) is None
+    assert p.positions_state(positions_image(table=POSITION_TABLE_VA + 1)) is None
+    assert p.positions_state(positions_image(hooked=2)) is None
+    out = bytes(p.apply_positions(bytearray(image)))
+    places = [at for at, _ in p.positions_locate(out)["places"]]
+    halfway = bytearray(out)
+    halfway[places[0] : places[0] + 14] = image[places[0] : places[0] + 14]
+    assert p.positions_state(bytes(halfway)) is None
+    elsewhere = bytearray(out)
+    elsewhere[places[0] + 3] ^= 1  # one place calls something else
+    assert p.positions_state(bytes(elsewhere)) is None
+    helper = out.index(p.POSITION_HELPER[:14])
+    assert p.positions_state(out[: helper + 0x18] + b"\x20" + out[helper + 0x19 :]) is None  # another helper
+    no_room = bytearray(positions_image(room=0))
+    struct.pack_into("<I", no_room, 0x178 + 20, 0x178 + 40)  # the section's data right after its header
+    pe = p.Pe(bytes(no_room))
+    assert p.positions_room(bytes(no_room), pe) is None
+    pe.sections = [(*s[:5], 0) for s in p.Pe(image).sections]
+    assert p.positions_room(image, pe) == -1  # no executable section, but room for a header
+
+
+def test_position_neighbours():
+    names = " TW L MD LV RV RM LM DM OM S".split(" ")
+    expected = "MD DM,L LV RV DM,MD LM,MD RM,RV DM OM,LV DM OM,L MD RM LM OM,RM LM DM S,RM LM OM".split(",")
+    found = [" ".join(n for i, n in enumerate(names) if mask >> i & 1) for mask in p.POSITION_NEIGHBOURS]
+    assert found == expected
 
 
 # --- tables slide in: verl.exe's frame and start in a function nothing refers to ----------------------------

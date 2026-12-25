@@ -429,6 +429,28 @@ script:
         command: 'test "$INPUT_COACHES" != yes || python3 "@PKG@/src/a2patch.py" --coaches "$GAMEDIR/drive_c/Spiele/Anstoss 2 Gold/@EXE@"'
         disable_runtime: true
 
+    - input_menu:
+        description: 'Nebenpositionen neuer Spieler auslosen? Im Original bekommen 40 % der neuen Feldspieler eine Nebenposition, aber immer dieselbe zu ihrer Hauptposition: Ein Stürmer wird nur OM, ein Außenverteidiger nur MD. Mit dem Patch wird sie gelost, meist unter den benachbarten Positionen auf dem Platz, und jeder Vierte davon bekommt eine zweite dazu. Spieler, die schon im Spiel sind, behalten ihre.'
+        id: POSITIONS
+        options:
+          - 'no': Original beibehalten
+          - 'yes': Nebenpositionen auslosen
+        preselect: 'no'
+    - execute:
+        command: 'test "$INPUT_POSITIONS" != yes || python3 "@PKG@/src/a2patch.py" --positions "$GAMEDIR/drive_c/Spiele/Anstoss 2 Gold/@EXE@"'
+        disable_runtime: true
+
+    - input_menu:
+        description: 'Alle vier Regionalligameister direkt aufsteigen lassen? Im Original ist das nur in jeder dritten Saison so (1997/98, 2000/01 usw.). In den beiden anderen steigen die Meister Süd und West/Südwest und ein Zweiter aus diesen Ligen auf, und die Meister Nord und Nordost spielen in der Relegation um den vierten Platz. Mit dem Patch steigen jedes Jahr die vier Meister auf. Andere Länder behalten ihre Relegation.'
+        id: PROMOTION
+        options:
+          - 'no': Original beibehalten
+          - 'yes': Alle vier Meister steigen auf
+        preselect: 'no'
+    - execute:
+        command: 'test "$INPUT_PROMOTION" != yes || python3 "@PKG@/src/a2patch.py" --promotion "$GAMEDIR/drive_c/Spiele/Anstoss 2 Gold/@EXE@"'
+        disable_runtime: true
+
     # Optional (A2G-Patch: "Optik"): tables and results slide in as in "ANSTOSS 2: Verlängerung!" (src/a2slide.S)
     - input_menu:
         description: 'Tabellen und Ergebnisse wie in der Verlängerung hereingleiten lassen? In „ANSTOSS 2: Verlängerung!“ bauen sich Tabellen und Ergebnislisten mit einer Animation auf: Die Kopfzeile schiebt sich hoch, dann gleiten die Zeilen nacheinander herein. Anstoss 2 Gold zeigt sie sofort ganz an. Der Patch holt die Animation zurück.'

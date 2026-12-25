@@ -5,15 +5,17 @@
     a2patch.py [--fixes] [--sound] [--arrows] [--video] [--freeze] [--disk] [--squad] [--investments]
                [--money] [--events] [--crashes] [--referee] [--competence] [--grades] [--grade-chart]
                [--appearances] [--fish] [--manager] [--lawn] [--headings] [--interviews] [--negotiation]
-               [--goals] [--speeches] [--coaches] [--slide] [--disc-check] [--v101]
+               [--goals] [--speeches] [--coaches] [--positions] [--promotion] [--slide] [--disc-check]
+               [--v101]
                <path to anstoss2.exe or run.exe>
 
 --fixes  all bug fixes: --sound --arrows --video --freeze --disk --squad --investments --money --events
          --crashes --referee --competence --grades --grade-chart --appearances --fish --manager --lawn
          --headings (the installer applies them to every release, together with --interviews; A2G-Patch
          counts --fish and --manager as balancing).
-         --negotiation, --goals, --speeches and --coaches change how the game plays (balancing); the
-         installer asks for each on a page of its own, and then for --slide, which changes how it looks.
+         --negotiation, --goals, --speeches, --coaches, --positions and --promotion change how the
+         game plays (balancing); the installer asks for each on a page of its own, and then for --slide, which
+         changes how it looks.
 
 --sound  "Ton über das Standard-Audiogerät von Windows" (bug fix): the game enumerates the sound
          devices and keeps the one with the most 3D hardware buffers. Every device reports 0, and on
@@ -179,6 +181,33 @@
          cmp dl,20) and rewrites the two functions that fill a place (trainers and managers, goalkeeper
          trainers) in their own bytes: without an entry, competence 3 + four times random(3). The random
          function is taken from the call behind the age check, the tables from the original code.
+
+--positions  "Neue Spieler: Nebenposition meist eine benachbarte statt fest je Hauptposition, jeder Vierte
+         davon mit einer zweiten" (balancing): four functions create players and give a field player a
+         secondary position in 40 of 100 cases, always the same one for his main position, from a table.
+         The patch sends the four places to a helper that draws it with the game's random function: in 80
+         of 100 cases from the main position's neighbours on the pitch, else from all other field
+         positions, and in 25 of 100 cases a second one the same way:
+
+             xor ecx,ecx / mov cl,[esi+20] / mov dl,[ecx+table] / mov [esi+21],dl
+             ->  xor ecx,ecx / call helper / jmp +5 / table / nop
+
+         The helper goes into the switch behind the youth players' place in the 1999 exe, which it
+         replaces, in GOG's run.exe to the end of .idata as in A2G-Patch, and in the unpacked run.exe of
+         the 2007 CD, which has no room, into a section .a2pos of its own in front of .a2v101. 1.01 has a
+         jump at the youth players' place (a second position in 20 of 100 cases): the patch takes the
+         place over, and --v101 leaves it alone while the patch holds it.
+
+--promotion  "Alle vier Regionalligameister steigen jedes Jahr direkt auf, ohne Relegation" (balancing):
+         one function (0x5cad00 in the original) says for each country how its season ends, 0 meaning
+         without a relegation. For Germany it is (year - 1994) % 3, the year the season starts in: with 0
+         (1997/98, 2000/01, ...) the four champions go up, with 1 and 2 the champions of Süd and
+         West/Südwest and the second of West/Südwest (1) or Süd (2), while the champions of Nord and
+         Nordost play for the fourth place. The pairing, the fixtures, the marked places of the tables and
+         the change of season all ask this function. The patch makes the answer for Germany 0, the other
+         countries keep theirs:
+
+             cdq / idiv ecx / mov ax,dx / ret  ->  cdq / idiv ecx / xor ax,ax / ret
 
 --slide  "Tabellen und Ergebnisse rutschen zeilenweise herein wie in der Verlängerung" (an option of
          A2G-Linux, in A2G-Patch as TableSlide): "ANSTOSS 2: Verlängerung!" (verl.exe of the 1999 CD) brings tables
@@ -901,6 +930,15 @@ def coach_sites(image):
     if all(bytes(image[at : at + len(o)]) == (n if done else o) for at, o, n, done in sites):
         return sites
     return None
+
+
+# --- Promotion: all four Regionalliga champions go up every season (balancing) ----------------------------
+PROMOTION_ORIGINAL = wild("663d0e0075180fbf05........2dca070000b90300000099f7f9668bc2c3663d1c00")
+PROMOTION_PATCHED = wild("663d0e0075180fbf05........2dca070000b90300000099f7f96631c0c3663d1c00")
+
+
+def promotion_sites(image):
+    return rewrite_sites(image, PROMOTION_ORIGINAL, PROMOTION_PATCHED)
 
 
 # --- Money limit: the club's ledger stops at 2 billion DM instead of running over (bug fix) --------
@@ -1821,7 +1859,7 @@ def interview_room(image, pe):
     executable section (apart from added ones) if that is zero, else -1 for a section of its own, None if
     no section header fits. Unlike A2G-Patch, a section is also possible when .a2v101 is the last one
     (the unpacked 2007 run.exe has no room and gets 1.01 first): apply_interviews then puts it in front."""
-    own = (V101_SECTION.rstrip(b"\0").decode(), INTERVIEW_SECTION)
+    own = (V101_SECTION_NAME, INTERVIEW_SECTION, POSITION_SECTION)
     executable = [s for s in pe.sections if s[5] & EXECUTE and s[0] not in own]
     if executable:
         _, _, _, rsize, raw, _ = executable[-1]
@@ -1860,6 +1898,198 @@ def apply_interviews(image):
         image = add_section(bytes(image), INTERVIEW_SECTION, code)
     for call, entry in ((p["apply_call"], INTERVIEW_APPLY_ENTRY), (p["morale_call"], INTERVIEW_MORALE_ENTRY)):
         struct.pack_into("<i", image, call + 1, stub + entry - (pe.va_at(call) + 5))
+    return image
+
+
+# --- New players' secondary positions drawn (balancing) --------------------------------------------------
+# A2G-Patch's SecondaryPositions. Positions: 1 TW, 2 L, 3 MD, 4 LV, 5 RV, 6 RM, 7 LM, 8 DM, 9 OM, 10 S.
+POSITION_SECTION = ".a2pos"
+POSITION_ROOM, POSITION_TABLE_ROOM = 0x60, 0x20  # for the helper and, in front of it, the neighbours
+SOUND_FORMAT_ROOM = 0x30  # A2G-Patch's outro speed data goes between the helper and the interviews' stub
+# push 64 / call rand / add esp,4 / cmp eax,28 / jae: the check in front of every place; its distance follows
+POSITION_CHECK = "6a64e8........83c40483f82873"
+POSITION_PLACES = (  # (original, patched) with ecx, with edx in the fourth
+    # xor r,r / mov r8,[esi+20] / mov r8,[r+table] / mov [esi+21],r8 -> xor r,r / call helper / jmp +5 / table / nop
+    (wild(POSITION_CHECK + "0e33c98a4e208a91........885621"), wild(POSITION_CHECK + "0e33c9e8........eb05........90")),
+    (wild(POSITION_CHECK + "0e33d28a56208a82........884621"), wild(POSITION_CHECK + "0e33d2e8........eb05........90")),
+)
+POSITION_HOOKED = wild(POSITION_CHECK + "0ee9........909090909090909090")  # the youth players' with 1.01's jump
+POSITION_AT, POSITION_LENGTH = 15, 14  # the place behind the check
+POSITION_TABLE_AT, POSITION_PATCHED_TABLE_AT = 7, 9  # the table's address in a place
+# fmt: off
+POSITION_SWITCH = wild(  # the 1999 exe's youth players: the first position, then a second one in 20 of 100 cases
+    POSITION_CHECK + "74"
+    "33c96a648a4e208a91........885621e8........83c40483f814735733c08a462083c0fe83f808772eff2485........"
+    "c6462207eb21c6462206eb1bc6462205eb15c6462204eb0f6a0ae8........83c404fec08846228a46228a4e203ac175"
+    "04c64622008a4e228a46213ac87504c6462200"
+)
+POSITION_HELPER = bytes.fromhex(
+    "53570fb65e20"          # push ebx / push edi / movzx ebx,byte [esi+20]
+    "e81b000000884621"      # call pick / mov [esi+21],al
+    "6a64e80000000059"      # rand(100) / pop ecx
+    "83f8197308"            # cmp eax,25 / jae done
+    "e806000000884622"      # call pick / mov [esi+22],al
+    "5f5bc3"                # done: pop edi / pop ebx / ret
+    "bffc070000"            # pick: mov edi,7FC (positions 2 to 10)
+    "6a64e80000000059"      # rand(100) / pop ecx
+    "83f8507308"            # cmp eax,80 / jae any
+    "0fb73c5d00000000"      # movzx edi,word [ebx*2+neighbours-4]
+    "0fb3df"                # any: btr edi,ebx
+    "6a0be80000000059"      # again: rand(11) / pop ecx
+    "3a462174f3"            # cmp al,[esi+21] / je again
+    "0fa3c773ee"            # bt edi,eax / jnc again
+    "c3"
+)
+# fmt: on
+POSITION_RAND_CALLS = (0x11, 0x2E, 0x46)  # the displacements of the helper's calls of rand
+POSITION_NEIGHBOURS_AT = 0x3C  # the address of the neighbours, less 4 as positions start at 2
+# the neighbours of the main positions 2 to 10 on the pitch, a bit per position
+POSITION_NEIGHBOURS = (0x108, 0x134, 0x088, 0x048, 0x320, 0x310, 0x2CC, 0x5C0, 0x2C0)
+POSITION_SWITCH_TABLE_AT, POSITION_SWITCH_JUMPS_AT = 9, 0x2D  # addresses in the switch
+POSITION_SWITCH_RAND_CALLS = (0x10, 0x4B)
+POSITION_SWITCH_LENGTH = len(POSITION_SWITCH) - POSITION_AT
+# call helper / jmp behind the switch / the helper and the neighbours / filler / the jump table's address
+POSITION_SWITCH_START = bytes.fromhex("e802000000eb") + bytes([POSITION_SWITCH_LENGTH - 7])
+POSITION_SWITCH_PATCHED = wild(POSITION_CHECK + "74" + POSITION_SWITCH_START.hex() + POSITION_HELPER[:14].hex())
+
+
+def position_helper(va, rand, neighbours):
+    """The helper for the address va, calling rand and reading the neighbours at their addresses."""
+    code = bytearray(POSITION_HELPER)
+    for at in POSITION_RAND_CALLS:
+        struct.pack_into("<i", code, at, rand - (va + at + 4))
+    struct.pack_into("<I", code, POSITION_NEIGHBOURS_AT, neighbours - 4)
+    return bytes(code)
+
+
+def position_block(va, rand):
+    """The neighbours, zeros up to the helper and the helper, for the address va."""
+    neighbours = struct.pack("<9H", *POSITION_NEIGHBOURS)
+    return neighbours.ljust(POSITION_TABLE_ROOM, b"\0") + position_helper(va + POSITION_TABLE_ROOM, rand, va)
+
+
+def position_switch(va, rand, jumps):
+    """The youth players' switch patched, for its address va."""
+    helper = va + len(POSITION_SWITCH_START)
+    code = POSITION_SWITCH_START + position_helper(helper, rand, helper + len(POSITION_HELPER))
+    code += struct.pack("<9H", *POSITION_NEIGHBOURS)
+    return code.ljust(POSITION_SWITCH_LENGTH - 4, b"\xcc") + struct.pack("<I", jumps)
+
+
+def holds_position_call(image, at):
+    """Whether the place at at is patched: 1.01 (which has a jump there) then leaves it alone."""
+    return any(find_all(image[at : at + POSITION_LENGTH], new[POSITION_AT:]) for _, new in POSITION_PLACES)
+
+
+def positions_room(image, pe):
+    """Where position_block goes in an exe without the 1999 switch: A2G-Patch's place at the end of the last
+    executable section (apart from added ones) if that is zero, else -1 for a section of its own (the unpacked
+    2007 run.exe, whose file A2G-Patch doesn't patch), None if no section header fits."""
+    own = (V101_SECTION_NAME, INTERVIEW_SECTION, POSITION_SECTION)
+    executable = [s for s in pe.sections if s[5] & EXECUTE and s[0] not in own]
+    if executable:
+        _, _, _, rsize, raw, _ = executable[-1]
+        at = ((raw + rsize - CUP_DRAW_HELPER_SIZE) & ~15) - INTERVIEW_STUB_SIZE - SOUND_FORMAT_ROOM
+        at -= POSITION_ROOM + POSITION_TABLE_ROOM
+        if at >= raw and not any(image[at : at + POSITION_TABLE_ROOM + POSITION_ROOM]):
+            return at
+    return -1 if pe.has_room_for_section() else None
+
+
+def positions_locate(image):
+    """dict with the places [(offset, patched code without the call's distance)], the 1999 switch (or None), the
+    addresses of rand and the switch's jump table, and is_patched; None if the exe doesn't match."""
+    old = [(at, k) for k, (code, _) in enumerate(POSITION_PLACES) for at in find_all(image, code)]
+    new = [(at, k) for k, (_, code) in enumerate(POSITION_PLACES) for at in find_all(image, code)]
+    hooked = find_all(image, POSITION_HOOKED)
+    switches = find_all(image, POSITION_SWITCH) + find_all(image, POSITION_SWITCH_PATCHED)
+    checks = [at for at, _ in old + new] + hooked + switches
+    if len(checks) != 4 or len(switches) > 1 or len(hooked) > 1 or (old and new) or (hooked and new):
+        return None
+    is_patched = bool(new)
+    pe = Pe(image)
+
+    def u32(at):
+        return struct.unpack_from("<I", image, at)[0]
+
+    def target(call):
+        va = pe.va_at(call)
+        return None if va is None else call_target(image, call) - call + va
+
+    table_at = POSITION_AT + (POSITION_PATCHED_TABLE_AT if is_patched else POSITION_TABLE_AT)
+    tables = {u32(at + table_at) for at, _ in old + new}
+    rands = {target(at + 2) for at in checks}
+    switch = switches[0] + POSITION_AT if switches else None
+    jumps = None
+    if switch is not None:
+        jumps = u32(switch + (POSITION_SWITCH_LENGTH - 4 if is_patched else POSITION_SWITCH_JUMPS_AT))
+        if not is_patched:
+            tables.add(u32(switch + POSITION_SWITCH_TABLE_AT))
+            rands |= {target(switch + at) for at in POSITION_SWITCH_RAND_CALLS}
+    if len(tables) != 1 or len(rands) != 1 or None in rands:
+        return None
+    p = {
+        "pe": pe,
+        "places": [(at + POSITION_AT, k) for at, k in old + new] + [(at + POSITION_AT, 0) for at in hooked],
+        "table": tables.pop(),
+        "rand": rands.pop(),
+        "switch": switch,
+        "jumps": jumps,
+        "is_patched": is_patched,
+    }
+    return p if not is_patched or positions_hold(image, p, target) else None
+
+
+def positions_hold(image, p, target):
+    """Whether all patched places call one helper that is this patch's."""
+    helpers = {target(at + 2) for at, _ in p["places"]}
+    helper = helpers.pop()
+    if helpers:
+        return False
+    if p["switch"] is not None:
+        va = p["pe"].va_at(p["switch"])
+        at, code = p["switch"], position_switch(va, p["rand"], p["jumps"])
+        return helper == va + len(POSITION_SWITCH_START) and image[at : at + len(code)] == code
+    at = p["pe"].file_offset(helper - POSITION_TABLE_ROOM)
+    code = position_block(helper - POSITION_TABLE_ROOM, p["rand"])
+    return at is not None and image[at : at + len(code)] == code
+
+
+def positions_state(image):
+    """ "patched", "original" or None (unknown exe or no room)."""
+    p = positions_locate(image)
+    if p is None:
+        return None
+    if p["is_patched"]:
+        return "patched"
+    return "original" if p["switch"] is not None or positions_room(image, p["pe"]) is not None else None
+
+
+def apply_positions(image):
+    """image with the helper added and the places sent there. A section of its own goes in front of 1.01's,
+    as with the interviews (apply_interviews)."""
+    p = positions_locate(bytes(image))
+    pe, switch = p["pe"], p["switch"]
+    if switch is not None:
+        va = pe.va_at(switch)
+        image[switch : switch + POSITION_SWITCH_LENGTH] = position_switch(va, p["rand"], p["jumps"])
+        helper = va + len(POSITION_SWITCH_START)
+    else:
+        at = positions_room(bytes(image), pe)
+        if at == -1 and pe.sections[-1][0] == V101_SECTION_NAME:
+            return apply_v101(apply_positions(remove_v101(image)))
+        va = pe.va_at(at) if at >= 0 else pe.image_base + pe.size_of_image
+        code = position_block(va, p["rand"])
+        if at >= 0:
+            image[at : at + len(code)] = code
+        else:
+            image = add_section(bytes(image), POSITION_SECTION, code)
+        helper = va + POSITION_TABLE_ROOM
+    for at, k in p["places"]:
+        code = bytearray(0 if b is None else b for b in POSITION_PLACES[k][1][POSITION_AT:])
+        struct.pack_into("<i", code, 3, helper - (pe.va_at(at) + 7))
+        struct.pack_into("<I", code, POSITION_PATCHED_TABLE_AT, p["table"])
+        image[at : at + POSITION_LENGTH] = code
     return image
 
 
@@ -2108,14 +2338,15 @@ def v101_state(image):
     for va, original, _, _ in V101_HOOKS:
         at = va_offset(sections, va)
         want = bytes.fromhex(original.replace(" ", ""))
-        if at is None or image[at : at + len(want)] != want:
+        if at is None or (image[at : at + len(want)] != want and not holds_position_call(image, at)):
             return None
     return "original"
 
 
 def apply_v101(image):
     """image with the section added as A2G-Patch adds it (add_section) and the places redirected to it. In
-    GOG's run.exe the code lands at 0xcbd000 as in A2G-Patch's Patch101, so both give the same bytes."""
+    GOG's run.exe the code lands at 0xcbd000 as in A2G-Patch's Patch101, so both give the same bytes. A place
+    --positions has taken over stays as it is."""
     pe = Pe(bytes(image))
     if not pe.has_room_for_section():
         sys.exit("no room for another section header")
@@ -2132,7 +2363,8 @@ def apply_v101(image):
             patch = bytes.fromhex(new)
         if len(patch) != length:
             sys.exit(f"1.01: patch at {hook_va:#x} has {len(patch)} bytes instead of {length}")
-        image[at : at + length] = patch
+        if not holds_position_call(image, at):
+            image[at : at + length] = patch
     return image
 
 
@@ -2143,7 +2375,8 @@ def remove_v101(image):
     for va, original, _, _ in V101_HOOKS:
         want = bytes.fromhex(original.replace(" ", ""))
         at = va_offset(sections, va)
-        image[at : at + len(want)] = want
+        if not holds_position_call(image, at):
+            image[at : at + len(want)] = want
     return remove_last_section(image)
 
 
@@ -2202,6 +2435,7 @@ PATCHES = {
     "negotiation": ("negotiation lock wears off monthly", negotiation_sites),
     "speeches": ("unfitting speeches weaken the team", speech_sites),
     "coaches": ("former players become trainers from 33, others with competence 3 to 11", coach_sites),
+    "promotion": ("all four Regionalliga champions go up every season", promotion_sites),
     "fish": ("fish poisoning keeps a player out for three weeks", fish_sites),
     "manager": ("all events around the manager's private life", manager_sites),
     "lawn": ("lawn care button without a bar under Wine", lawn_sites),
@@ -2211,6 +2445,7 @@ PATCHES = {
 # Patches that add code to the file, in the order they are applied (1.01's section stays last where possible).
 FILE_PATCHES = {
     "interviews": ("interview answers take effect", interview_state, apply_interviews),
+    "positions": ("new players' secondary positions drawn", positions_state, apply_positions),
     "slide": ("tables and results slide in row by row", slide_state, apply_slide),
     "v101": ("program changes of 1.01", v101_state, apply_v101),
 }
@@ -2239,7 +2474,7 @@ FIXES = (
 # balancing patches the installer applies on every install as well, behind --fixes
 ALWAYS = ("interviews",)
 # the balancing patches, in the order the installer asks for them (A2G-Patch's order)
-BALANCING = ("negotiation", "goals", "speeches", "coaches")
+BALANCING = ("negotiation", "goals", "speeches", "coaches", "positions", "promotion")
 # the installer asks for these after the balancing patches, one page each (A2G-Patch's group "Optik")
 LOOKS = ("slide",)
 
@@ -2274,6 +2509,8 @@ def main():
     ap.add_argument("--goals", action="store_true", help="balancing: lift the goal limits")
     ap.add_argument("--speeches", action="store_true", help="balancing: unfitting speeches weaken the team")
     ap.add_argument("--coaches", action="store_true", help="balancing: better newcomers in the trainer pool")
+    ap.add_argument("--positions", action="store_true", help="balancing: new players' secondary positions drawn")
+    ap.add_argument("--promotion", action="store_true", help="balancing: all four Regionalliga champions go up")
     ap.add_argument("--slide", action="store_true", help="tables and results slide in row by row, as in verl.exe")
     ap.add_argument("--disc-check", action="store_true", help="run.exe of 2007 (GOG, CD): let the CD checks pass")
     ap.add_argument("--v101", action="store_true", help="run.exe of 2007 (GOG, CD): program changes of patch 1.01")

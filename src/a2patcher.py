@@ -3,8 +3,8 @@
 """Sets up and patches Anstoss 2 Gold inside the Wine prefix: the work of the lutris.net scripts.
 
     a2patcher.exe <gog|2007|cd> <source> [--dataset zip|dir] [--saves zip|dir] [--negotiation yes]
-                  [--goals yes] [--speeches yes] [--coaches yes] [--slide yes] [--euro yes]
-                  [--centreback yes] [--names yes] [--quiz MODE]
+                  [--goals yes] [--speeches yes] [--coaches yes] [--positions yes]
+                  [--promotion yes] [--slide yes] [--euro yes] [--centreback yes] [--names yes] [--quiz MODE]
 
 The options are the questions of the installers (lowercase ids of their input menus), with their answers.
 

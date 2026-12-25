@@ -300,6 +300,22 @@ script:
           - 'yes': Trainer-Nachwuchs verbessern
         preselect: 'no'
 
+    - input_menu:
+        description: 'Nebenpositionen neuer Spieler auslosen? Im Original bekommen 40 % der neuen Feldspieler eine Nebenposition, aber immer dieselbe zu ihrer Hauptposition: Ein Stürmer wird nur OM, ein Außenverteidiger nur MD. Mit dem Patch wird sie gelost, meist unter den benachbarten Positionen auf dem Platz, und jeder Vierte davon bekommt eine zweite dazu. Spieler, die schon im Spiel sind, behalten ihre.'
+        id: POSITIONS
+        options:
+          - 'no': Original beibehalten
+          - 'yes': Nebenpositionen auslosen
+        preselect: 'no'
+
+    - input_menu:
+        description: 'Alle vier Regionalligameister direkt aufsteigen lassen? Im Original ist das nur in jeder dritten Saison so (1997/98, 2000/01 usw.). In den beiden anderen steigen die Meister Süd und West/Südwest und ein Zweiter aus diesen Ligen auf, und die Meister Nord und Nordost spielen in der Relegation um den vierten Platz. Mit dem Patch steigen jedes Jahr die vier Meister auf. Andere Länder behalten ihre Relegation.'
+        id: PROMOTION
+        options:
+          - 'no': Original beibehalten
+          - 'yes': Alle vier Meister steigen auf
+        preselect: 'no'
+
     # Optional (A2G-Patch: "Optik"): tables and results slide in as in "ANSTOSS 2: Verlängerung!"
     - input_menu:
         description: 'Tabellen und Ergebnisse wie in der Verlängerung hereingleiten lassen? In „ANSTOSS 2: Verlängerung!“ bauen sich Tabellen und Ergebnislisten mit einer Animation auf: Die Kopfzeile schiebt sich hoch, dann gleiten die Zeilen nacheinander herein. Anstoss 2 Gold zeigt sie sofort ganz an. Der Patch holt die Animation zurück.'
@@ -354,4 +370,4 @@ script:
         name: wineexec
         prefix: $GAMEDIR
         executable: $CACHE/a2g/src/a2patcher.exe
-        args: '2007 "$CACHE/dvd" --dataset $INPUT_DATASET --saves $INPUT_SAVES --negotiation $INPUT_NEGOTIATION --goals $INPUT_GOALS --speeches $INPUT_SPEECHES --coaches $INPUT_COACHES --slide $INPUT_SLIDE --euro $INPUT_EURO --centreback $INPUT_CENTREBACK --names $INPUT_NAMES --quiz $INPUT_QUIZ'
+        args: '2007 "$CACHE/dvd" --dataset $INPUT_DATASET --saves $INPUT_SAVES --negotiation $INPUT_NEGOTIATION --goals $INPUT_GOALS --speeches $INPUT_SPEECHES --coaches $INPUT_COACHES --positions $INPUT_POSITIONS --promotion $INPUT_PROMOTION --slide $INPUT_SLIDE --euro $INPUT_EURO --centreback $INPUT_CENTREBACK --names $INPUT_NAMES --quiz $INPUT_QUIZ'

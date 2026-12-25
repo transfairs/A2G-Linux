@@ -6,8 +6,8 @@
     A2G_2007_DVD     the mounted DVD "ANSTOSS 2007" or a folder with its ANSTOSS_2_GOLD/Setup.exe (needs innoextract)
     A2G_INNOEXTRACT  innoextract, if it is not in PATH
     A2G_PATCHER      a checkout of A2G-Patch; then the 1.01 section is compared with its V101Code.cs, the
-                     patterns of the rewrites, --headings and --slide with its Patches.cs (their code also
-                     with its dll/msvfw32.c)
+                     patterns of the rewrites, --positions, --headings and --slide with its Patches.cs (their
+                     code also with its dll/msvfw32.c)
 
 Everything happens on copies in pytest's tmp_path; the files themselves are only read. .github/pre-release.sh
 sets these from the usual places.
@@ -103,7 +103,7 @@ def install(exe, *fixes):
         out += run("a2patch.py", "--" + key, exe)
     assert "unknown version" not in out
     names = [a2patch.PATCHES[k][0] for k in a2patch.FIXES + asked if k in a2patch.PATCHES]
-    names += [a2patch.FILE_PATCHES[k][0] for k in ("interviews", "slide")]
+    names += [a2patch.FILE_PATCHES[k][0] for k in ("interviews", "positions", "slide")]
     names += [a2patch.FILE_PATCHES["v101"][0]] * ("--v101" in fixes)
     for name in names:
         assert f"{name}: patched" in out, name
@@ -227,8 +227,22 @@ def check_slide(patched, expected, original=None):
         assert kept[table[0]] == original[p["unused"] : p["unused"] + a2patch.SLIDE_UNUSED_SIZE]
 
 
+def check_positions(original, patched, helper, table, rand):
+    """The four places call the helper at its address, with the build's table and rand; on the original alone, and
+    with 1.01 before or after, the result is the same."""
+    p = a2patch.positions_locate(patched)
+    at, _ = p["places"][0]
+    assert p["is_patched"] and (p["table"], p["rand"]) == (table, rand)
+    assert a2patch.call_target(patched, at + 2) - at + p["pe"].va_at(at) == helper
+    if a2patch.v101_state(original) == "original":
+        first = a2patch.apply_v101(a2patch.apply_positions(bytearray(original)))
+        assert first == a2patch.apply_positions(a2patch.apply_v101(bytearray(original)))
+        assert a2patch.remove_v101(first) == a2patch.apply_positions(bytearray(original))
+
+
 def test_cd(cd_exe):
     original, patched = install(cd_exe)
+    check_positions(original, patched, 0x59FF80, 0x6C2948, 0x645ED0)
     assert len(patched) > len(original)  # .a2int
     check_slide(patched, SLIDE_CD, original)
 
@@ -255,6 +269,7 @@ def test_gog(gog_game):
     original, patched = install(gog_game / "run.exe", "--disc-check", "--v101")
     check_run_exe(original, patched)
     check_slide(patched, SLIDE_RUN_EXE, original)
+    check_positions(original, patched, 0xCBCDB0, 0x6C5A58, 0x64AD00)
     check_v101_like_a2g_patch(original)
     for script, done in (("a2resdll.py", "already there"), ("a2data101.py", "already there")):
         run(script, gog_game)
@@ -265,8 +280,10 @@ def test_2007_cd(dvd_exe):
     original, patched = install(dvd_exe, "--disc-check", "--v101")
     check_run_exe(original, patched)
     check_slide(patched, SLIDE_2007, original)
-    names = [s[0] for s in a2patch.Pe(patched).sections]
-    assert names.index(a2patch.INTERVIEW_SECTION) < names.index(a2patch.V101_SECTION_NAME)
+    pe = a2patch.Pe(patched)
+    own = [a2patch.INTERVIEW_SECTION, a2patch.POSITION_SECTION, a2patch.V101_SECTION_NAME]
+    assert [s[0] for s in pe.sections[-3:]] == own
+    check_positions(original, patched, pe.image_base + pe.sections[-2][2] + 0x20, 0x6C5A58, 0x64AD00)
     check_v101_like_a2g_patch(original)
 
 
@@ -279,6 +296,7 @@ REWRITES = {
     "RefereeGrudge": ((a2patch.REFEREE_ORIGINAL, a2patch.REFEREE_PATCHED),),
     "CompetenceBalance": ((a2patch.COMPETENCE_ORIGINAL, a2patch.COMPETENCE_PATCHED),),
     "FishPoisoning": ((a2patch.FISH_ORIGINAL, a2patch.FISH_PATCHED),),
+    "ChampionsPromotion": ((a2patch.PROMOTION_ORIGINAL, a2patch.PROMOTION_PATCHED),),
 }
 
 
@@ -403,6 +421,36 @@ def test_headings_are_a2g_patchs():
         list(a2patch.HEADINGS_CALLS[name]) for name in a2patch.HEADINGS_TABLE[3:]
     ]
     assert cs_int(block, "Fill") == 0xCC
+
+
+def test_positions_are_a2g_patchs():
+    """--positions is A2G-Patch's SecondaryPositions: the helper and the neighbours (also in its DLL), the rooms and
+    the 1999 switch."""
+    patcher = env_path("A2G_PATCHER")
+    source = (patcher / "Patches.cs").read_text(encoding="utf-8")
+    dll = (patcher / "dll" / "msvfw32.c").read_text(encoding="utf-8")
+    block = a2g_patch_class(source, "SecondaryPositions")
+    chances = {name: cs_int(block, name) for name in ("SecondChance", "NeighbourChance")}
+
+    def cs_bytes(body):
+        found = re.findall(r"0x[0-9A-Fa-f]{2}\b|SecondChance|NeighbourChance", re.sub(r"//[^\n]*", "", body))
+        return bytes(chances[b] if b in chances else int(b, 16) for b in found)
+
+    helper = re.search(r"byte\[\] Helper =\s*\{(.*?)\};", block, re.S)[1]
+    assert cs_bytes(helper) == a2patch.POSITION_HELPER
+    assert c_bytes(dll, "kPositionHelper") == a2patch.POSITION_HELPER.hex().upper()
+    assert cs_ints(block, "Neighbours") == list(a2patch.POSITION_NEIGHBOURS)
+    neighbours = re.search(r"kPositionNeighbours\[9\] = \{(.*?)\}", dll)[1]
+    assert [int(n, 16) for n in neighbours.split(",")] == list(a2patch.POSITION_NEIGHBOURS)
+    assert cs_ints(block, "RandCalls") == list(a2patch.POSITION_RAND_CALLS)
+    assert cs_int(block, "TableAddress") == a2patch.POSITION_NEIGHBOURS_AT
+    assert (cs_int(block, "Room"), cs_int(block, "TableRoom")) == (a2patch.POSITION_ROOM, a2patch.POSITION_TABLE_ROOM)
+    assert cs_int(a2g_patch_class(source, "SoundFormat"), "DataRoom") == a2patch.SOUND_FORMAT_ROOM
+    assert cs_int(block, "PlaceLength") == a2patch.POSITION_LENGTH
+    assert cs_int(block, "SwitchLength") == a2patch.POSITION_SWITCH_LENGTH
+    switch = block[block.index("OriginalSwitch(long? rand") :]
+    fixed = cs_bytes(switch[: switch.index(";")].replace("0x15)", ")").replace("0x50)", ")"))
+    assert fixed == bytes(b for b in a2patch.POSITION_SWITCH[a2patch.POSITION_AT :] if b is not None)
 
 
 def test_slide_is_a2g_patchs():
