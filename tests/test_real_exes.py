@@ -229,11 +229,19 @@ def check_slide(patched, expected, original=None):
 
 def check_positions(original, patched, helper, table, rand):
     """The four places call the helper at its address, with the build's table and rand; on the original alone, and
-    with 1.01 before or after, the result is the same."""
+    with 1.01 before or after, the result is the same, and so it is from the helper of A2G-Patch 0.9.0."""
     p = a2patch.positions_locate(patched)
     at, _ = p["places"][0]
     assert p["is_patched"] and (p["table"], p["rand"]) == (table, rand)
     assert a2patch.call_target(patched, at + 2) - at + p["pe"].va_at(at) == helper
+    if p["switch"] is not None:
+        start, old = p["switch"], a2patch.position_switch_090(p["pe"].va_at(p["switch"]), rand, p["jumps"])
+    else:
+        va = helper - a2patch.POSITION_TABLE_ROOM
+        start, old = p["pe"].file_offset(va), a2patch.position_block_090(va, rand)
+    outdated = patched[:start] + old + patched[start + len(old) :]
+    assert a2patch.positions_state(outdated) == "outdated"
+    assert a2patch.apply_positions(bytearray(outdated)) == patched
     if a2patch.v101_state(original) == "original":
         first = a2patch.apply_v101(a2patch.apply_positions(bytearray(original)))
         assert first == a2patch.apply_positions(a2patch.apply_v101(bytearray(original)))
@@ -438,6 +446,9 @@ def test_positions_are_a2g_patchs():
 
     helper = re.search(r"byte\[\] Helper =\s*\{(.*?)\};", block, re.S)[1]
     assert cs_bytes(helper) == a2patch.POSITION_HELPER
+    helper = re.search(r"byte\[\] Helper090 =\s*\{(.*?)\};", block, re.S)[1]
+    assert cs_bytes(helper) == a2patch.POSITION_HELPER_090
+    assert cs_ints(block, "RandCalls090") == list(a2patch.POSITION_RAND_CALLS_090)
     assert c_bytes(dll, "kPositionHelper") == a2patch.POSITION_HELPER.hex().upper()
     assert cs_ints(block, "Neighbours") == list(a2patch.POSITION_NEIGHBOURS)
     neighbours = re.search(r"kPositionNeighbours\[9\] = \{(.*?)\}", dll)[1]

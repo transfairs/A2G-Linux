@@ -1603,6 +1603,43 @@ def test_positions_and_v101_share_a_place(monkeypatch):
     assert bytes(p.remove_v101(bytearray(both))) == positions
 
 
+def positions_090(image):
+    """image, patched with --positions, as A2G-Patch 0.9.0 and 0.10.0 left it."""
+    found = p.positions_locate(image)
+    pe, rand, switch = found["pe"], found["rand"], found["switch"]
+    if switch is not None:
+        at, code = switch, p.position_switch_090(pe.va_at(switch), rand, found["jumps"])
+    else:
+        at = image.index(p.POSITION_HELPER[:14]) - p.POSITION_TABLE_ROOM
+        code = p.position_block_090(pe.va_at(at), rand)
+    return image[:at] + code + image[at + len(code) :]
+
+
+@pytest.mark.parametrize("switch", (False, True))
+def test_positions_update_the_helper_of_a2g_patch_0_9(switch):
+    out = bytes(p.apply_positions(bytearray(positions_image(switch=switch))))
+    old = positions_090(out)
+    helper = old.index(p.POSITION_HELPER_090[:9])
+    for at in p.POSITION_RAND_CALLS_090:
+        assert old[helper + at - 1] == 0xE8
+        assert p.Pe(old).va_at(helper) + at + 4 + struct.unpack_from("<i", old, helper + at)[0] == RAND_VA
+    assert old != out and p.positions_state(old) == "outdated"
+    assert bytes(p.apply_positions(bytearray(old))) == out
+    changed = old[: helper + 0x40] + b"\xff" + old[helper + 0x41 :]  # another helper
+    assert p.positions_state(changed) is None
+
+
+def test_positions_update_from_the_command_line(tmp_path, monkeypatch, capsys):
+    out = bytes(p.apply_positions(bytearray(positions_image(switch=True))))
+    exe = tmp_path / "anstoss2.exe"
+    exe.write_bytes(positions_090(out))
+    monkeypatch.setattr(sys, "argv", ["a2patch.py", "--positions", str(exe)])
+    p.main()
+    assert exe.read_bytes() == out and "secondary positions drawn: patched" in capsys.readouterr().out
+    p.main()
+    assert exe.read_bytes() == out and "already patched" in capsys.readouterr().out
+
+
 def test_positions_unknown():
     image = positions_image()
     assert p.positions_state(filler(64)) is None
@@ -1619,6 +1656,14 @@ def test_positions_unknown():
     assert p.positions_state(bytes(elsewhere)) is None
     helper = out.index(p.POSITION_HELPER[:14])
     assert p.positions_state(out[: helper + 0x18] + b"\x20" + out[helper + 0x19 :]) is None  # another helper
+    nowhere = bytearray(out)
+    for at in places:  # all call one address outside the file
+        struct.pack_into("<i", nowhere, at + 3, 0x1000000 - at)
+    assert p.positions_state(bytes(nowhere)) is None
+    in_switch = bytearray(p.apply_positions(bytearray(positions_image(switch=True))))
+    for at, _ in p.positions_locate(bytes(in_switch))["places"]:  # all call one address behind the helper's start
+        struct.pack_into("<i", in_switch, at + 3, struct.unpack_from("<i", in_switch, at + 3)[0] + 1)
+    assert p.positions_state(bytes(in_switch)) is None
     no_room = bytearray(positions_image(room=0))
     struct.pack_into("<I", no_room, 0x178 + 20, 0x178 + 40)  # the section's data right after its header
     pe = p.Pe(bytes(no_room))

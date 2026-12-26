@@ -196,7 +196,8 @@
          replaces, in GOG's run.exe to the end of .idata as in A2G-Patch, and in the unpacked run.exe of
          the 2007 CD, which has no room, into a section .a2pos of its own in front of .a2v101. 1.01 has a
          jump at the youth players' place (a second position in 20 of 100 cases): the patch takes the
-         place over, and --v101 leaves it alone while the patch holds it.
+         place over, and --v101 leaves it alone while the patch holds it. A2G-Patch 0.9.0 and 0.10.0 drew
+         from all other field positions alike; an exe patched that way gets the new helper in place of theirs.
 
 --promotion  "Alle vier Regionalligameister steigen jedes Jahr direkt auf, ohne Relegation" (balancing):
          one function (0x5cad00 in the original) says for each country how its season ends, 0 meaning
@@ -1940,7 +1941,22 @@ POSITION_HELPER = bytes.fromhex(
     "0fa3c773ee"            # bt edi,eax / jnc again
     "c3"
 )
+POSITION_HELPER_090 = bytes.fromhex(  # A2G-Patch 0.9.0 and 0.10.0: from all other field positions alike
+    "53570fb65e20"          # push ebx / push edi / movzx ebx,byte [esi+20]
+    "6a08e80000000083c404"  # rand(8)
+    "83c0023bc3720140"      # add eax,2 / cmp eax,ebx / jb +1 / inc eax
+    "8846218bf8"            # mov [esi+21],al / mov edi,eax
+    "6a64e80000000083c404"  # rand(100)
+    "83f8197324"            # cmp eax,25 / jae done
+    "6a07e80000000083c404"  # rand(7)
+    "83c0028bcb8bd7"        # add eax,2 / mov ecx,ebx / mov edx,edi
+    "3bca720287ca"          # the lower in ecx, the higher in edx
+    "3bc17201403bc2720140"  # one up from each on
+    "884622"                # mov [esi+22],al
+    "5f5bc3"                # done: pop edi / pop ebx / ret
+)
 # fmt: on
+POSITION_RAND_CALLS_090 = (0x09, 0x20, 0x2F)
 POSITION_RAND_CALLS = (0x11, 0x2E, 0x46)  # the displacements of the helper's calls of rand
 POSITION_NEIGHBOURS_AT = 0x3C  # the address of the neighbours, less 4 as positions start at 2
 # the neighbours of the main positions 2 to 10 on the pitch, a bit per position
@@ -1950,7 +1966,10 @@ POSITION_SWITCH_RAND_CALLS = (0x10, 0x4B)
 POSITION_SWITCH_LENGTH = len(POSITION_SWITCH) - POSITION_AT
 # call helper / jmp behind the switch / the helper and the neighbours / filler / the jump table's address
 POSITION_SWITCH_START = bytes.fromhex("e802000000eb") + bytes([POSITION_SWITCH_LENGTH - 7])
-POSITION_SWITCH_PATCHED = wild(POSITION_CHECK + "74" + POSITION_SWITCH_START.hex() + POSITION_HELPER[:14].hex())
+POSITION_SWITCHES_PATCHED = tuple(  # with this helper and with 0.9.0's
+    wild(POSITION_CHECK + "74" + POSITION_SWITCH_START.hex() + helper[:8].hex())
+    for helper in (POSITION_HELPER, POSITION_HELPER_090)
+)
 
 
 def position_helper(va, rand, neighbours):
@@ -1962,10 +1981,24 @@ def position_helper(va, rand, neighbours):
     return bytes(code)
 
 
+def position_helper_090(va, rand):
+    """The helper of A2G-Patch 0.9.0 and 0.10.0 for the address va, calling rand."""
+    code = bytearray(POSITION_HELPER_090)
+    for at in POSITION_RAND_CALLS_090:
+        struct.pack_into("<i", code, at, rand - (va + at + 4))
+    return bytes(code)
+
+
 def position_block(va, rand):
     """The neighbours, zeros up to the helper and the helper, for the address va."""
     neighbours = struct.pack("<9H", *POSITION_NEIGHBOURS)
     return neighbours.ljust(POSITION_TABLE_ROOM, b"\0") + position_helper(va + POSITION_TABLE_ROOM, rand, va)
+
+
+def position_block_090(va, rand):
+    """position_block as A2G-Patch 0.9.0 and 0.10.0 left the place: zeros around their helper."""
+    helper = position_helper_090(va + POSITION_TABLE_ROOM, rand)
+    return bytes(POSITION_TABLE_ROOM) + helper.ljust(len(POSITION_HELPER), b"\0")
 
 
 def position_switch(va, rand, jumps):
@@ -1973,6 +2006,12 @@ def position_switch(va, rand, jumps):
     helper = va + len(POSITION_SWITCH_START)
     code = POSITION_SWITCH_START + position_helper(helper, rand, helper + len(POSITION_HELPER))
     code += struct.pack("<9H", *POSITION_NEIGHBOURS)
+    return code.ljust(POSITION_SWITCH_LENGTH - 4, b"\xcc") + struct.pack("<I", jumps)
+
+
+def position_switch_090(va, rand, jumps):
+    """position_switch as A2G-Patch 0.9.0 and 0.10.0 patched it."""
+    code = POSITION_SWITCH_START + position_helper_090(va + len(POSITION_SWITCH_START), rand)
     return code.ljust(POSITION_SWITCH_LENGTH - 4, b"\xcc") + struct.pack("<I", jumps)
 
 
@@ -1998,11 +2037,12 @@ def positions_room(image, pe):
 
 def positions_locate(image):
     """dict with the places [(offset, patched code without the call's distance)], the 1999 switch (or None), the
-    addresses of rand and the switch's jump table, and is_patched; None if the exe doesn't match."""
+    addresses of rand and the switch's jump table, is_patched and, if so, update: None, or (offset, code) to put
+    in place of the helper of A2G-Patch 0.9.0 and 0.10.0; None if the exe doesn't match."""
     old = [(at, k) for k, (code, _) in enumerate(POSITION_PLACES) for at in find_all(image, code)]
     new = [(at, k) for k, (_, code) in enumerate(POSITION_PLACES) for at in find_all(image, code)]
     hooked = find_all(image, POSITION_HOOKED)
-    switches = find_all(image, POSITION_SWITCH) + find_all(image, POSITION_SWITCH_PATCHED)
+    switches = [at for code in (POSITION_SWITCH, *POSITION_SWITCHES_PATCHED) for at in find_all(image, code)]
     checks = [at for at, _ in old + new] + hooked + switches
     if len(checks) != 4 or len(switches) > 1 or len(hooked) > 1 or (old and new) or (hooked and new):
         return None
@@ -2037,38 +2077,54 @@ def positions_locate(image):
         "jumps": jumps,
         "is_patched": is_patched,
     }
-    return p if not is_patched or positions_hold(image, p, target) else None
+    if is_patched:
+        found = positions_helper(image, p, target)
+        if found is None:
+            return None
+        at, code, is_current = found
+        p["update"] = None if is_current else (at, code)
+    return p
 
 
-def positions_hold(image, p, target):
-    """Whether all patched places call one helper that is this patch's."""
+def positions_helper(image, p, target):
+    """(offset, this patch's code there, whether it is there and not 0.9.0's) of the one helper all patched places
+    call, None if they call different ones or something else."""
     helpers = {target(at + 2) for at, _ in p["places"]}
     helper = helpers.pop()
     if helpers:
-        return False
+        return None
     if p["switch"] is not None:
-        va = p["pe"].va_at(p["switch"])
-        at, code = p["switch"], position_switch(va, p["rand"], p["jumps"])
-        return helper == va + len(POSITION_SWITCH_START) and image[at : at + len(code)] == code
-    at = p["pe"].file_offset(helper - POSITION_TABLE_ROOM)
-    code = position_block(helper - POSITION_TABLE_ROOM, p["rand"])
-    return at is not None and image[at : at + len(code)] == code
+        at, va = p["switch"], p["pe"].va_at(p["switch"])
+        if helper != va + len(POSITION_SWITCH_START):
+            return None
+        code, old = (make(va, p["rand"], p["jumps"]) for make in (position_switch, position_switch_090))
+    else:
+        va = helper - POSITION_TABLE_ROOM
+        at = p["pe"].file_offset(va)
+        code, old = (make(va, p["rand"]) for make in (position_block, position_block_090))
+    held = None if at is None else image[at : at + len(code)]
+    return (at, code, held == code) if held in (code, old) else None
 
 
 def positions_state(image):
-    """ "patched", "original" or None (unknown exe or no room)."""
+    """ "patched", "outdated" (with the helper of A2G-Patch 0.9.0 and 0.10.0), "original" or None (unknown exe or
+    no room)."""
     p = positions_locate(image)
     if p is None:
         return None
     if p["is_patched"]:
-        return "patched"
+        return "outdated" if p["update"] else "patched"
     return "original" if p["switch"] is not None or positions_room(image, p["pe"]) is not None else None
 
 
 def apply_positions(image):
     """image with the helper added and the places sent there. A section of its own goes in front of 1.01's,
-    as with the interviews (apply_interviews)."""
+    as with the interviews (apply_interviews). An outdated helper is replaced where it is."""
     p = positions_locate(bytes(image))
+    if p["is_patched"]:
+        at, code = p["update"]
+        image[at : at + len(code)] = code
+        return image
     pe, switch = p["pe"], p["switch"]
     if switch is not None:
         va = pe.va_at(switch)
